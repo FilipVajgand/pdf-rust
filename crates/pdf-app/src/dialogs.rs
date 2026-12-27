@@ -110,6 +110,7 @@ pub async fn password(path: &Path, again: bool, cx: &mut AsyncWindowContext) -> 
             dialog
                 .title(title.clone())
                 .w(px(380.))
+                .overlay_closable(false)
                 .child(div().flex().flex_col().gap_2().child(hint).child(Input::new(&input).mask_toggle()))
                 .footer(
                     DialogFooter::new()

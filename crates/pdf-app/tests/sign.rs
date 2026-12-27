@@ -133,6 +133,10 @@ fn clear_and_cancel() {
     s.click(dialog("use"));
     assert_eq!(s.items(0).len(), 0);
     draw(&mut s);
+    // A click beside the dialog doesn't throw the drawing away.
+    s.click(dialog("paper") + point(px(0.), px(300.)));
+    s.wait(1.);
+    assert_eq!(color(&s.shot("signature-stays"), on_line), [0; 3]);
     s.click(dialog("cancel"));
     s.wait(1.);
     assert_eq!((s.items(0).len(), files(&folder).len()), (0, 0));

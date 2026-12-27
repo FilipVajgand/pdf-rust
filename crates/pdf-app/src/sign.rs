@@ -247,7 +247,8 @@ impl Workspace {
                     done(window, cx);
                 }));
             let is_ready = !is_empty;
-            dialog.title("New signature").w(px(520.)).child(pad.clone()).footer(footer).on_ok(move |_, window, cx| {
+            let dialog = dialog.title("New signature").w(px(520.)).overlay_closable(false);
+            dialog.child(pad.clone()).footer(footer).on_ok(move |_, window, cx| {
                 if is_ready {
                     confirm(window, cx);
                 }

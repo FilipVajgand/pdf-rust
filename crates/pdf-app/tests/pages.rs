@@ -220,6 +220,9 @@ fn a_password_is_asked_until_it_fits() {
     s.wait(1.);
     assert_eq!(s.order(), "");
     s.shot("password-again");
+    // A click beside the dialog isn't an answer.
+    s.click(point(px(550.), px(700.)));
+    s.wait(1.);
     s.type_text("open me");
     s.keys("enter");
     s.wait(1.);
