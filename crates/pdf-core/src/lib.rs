@@ -1,5 +1,6 @@
 //! Everything the PDF editor does that isn't a window: open, draw, edit, save.
 
+pub mod content;
 mod document;
 mod draw;
 mod fonts;
