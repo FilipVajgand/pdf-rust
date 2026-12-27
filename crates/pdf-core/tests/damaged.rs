@@ -4,10 +4,11 @@ mod common;
 
 use common::{Dice, PdfBuilder, simple};
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder};
+use lopdf::{Dictionary, Object, Stream, dictionary};
 use pdf_core::{
-    Document, Edit, Item, Page, PageFonts, Picture, Source, TextBox, draw, draw_item,
+    Document, Edit, Item, Page, PageFonts, Picture, SaveOptions, Shrink, Source, TextBox, draw, draw_item,
     kurbo::{Point, Rect},
-    letters_between, to_bytes,
+    letters_between, to_bytes, to_bytes_with,
 };
 use std::{
     io::Cursor,
@@ -226,4 +227,90 @@ fn damaged_pictures_never_crash_or_hang() {
         step("save");
         to_bytes(&d).unwrap();
     });
+}
+
+/// A page with several kinds of pictures, all much finer than they're shown.
+fn with_pictures(kinds: &[usize]) -> Vec<u8> {
+    let mut dice = Dice(11);
+    let mut noise = |count: usize| (0..count).map(|i| (i / 40) as u8 ^ dice.roll(64) as u8).collect::<Vec<u8>>();
+    let show = |at: usize| format!("q 30 0 0 20 {} 100 cm /P{at} Do Q ", 20 + at * 40);
+    let content: String = (0..kinds.len()).map(show).collect();
+    let builder = PdfBuilder::new().page_with(300., 200., &content, |doc, page| {
+        let mut list = Dictionary::new();
+        for (at, kind) in kinds.iter().enumerate() {
+            let mut picture = dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 120, "Height" => 80, "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+            };
+            let mut mask = dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 120, "Height" => 80, "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceGray",
+            };
+            let data = match kind {
+                0 => {
+                    picture.set("Filter", "DCTDecode");
+                    jpeg(&RgbImage::from_raw(120, 80, noise(28_800)).unwrap(), 90)
+                }
+                1 => {
+                    picture.set("ColorSpace", "DeviceCMYK");
+                    noise(38_400)
+                }
+                2 => {
+                    let colors = Object::string_literal(noise(768));
+                    picture.set("ColorSpace", vec!["Indexed".into(), "DeviceRGB".into(), 255.into(), colors]);
+                    noise(9600)
+                }
+                3 => {
+                    picture.set("SMask", doc.add_object(Stream::new(mask, noise(9600))));
+                    noise(28_800)
+                }
+                _ => {
+                    mask.set("BitsPerComponent", 1);
+                    mask.set("ImageMask", true);
+                    mask.remove(b"ColorSpace");
+                    picture.set("Mask", doc.add_object(Stream::new(mask, noise(1200))));
+                    noise(28_800)
+                }
+            };
+            let mut picture = Stream::new(picture, data);
+            if *kind == 3 {
+                picture.compress().unwrap();
+            }
+            list.set(format!("P{at}"), doc.add_object(picture));
+        }
+        page.set("Resources", dictionary! { "XObject" => list });
+    });
+    builder.build()
+}
+
+#[test]
+fn damaged_pictures_get_smaller_without_a_crash() {
+    let files = [with_pictures(&[0]), with_pictures(&[1, 2]), with_pictures(&[3]), with_pictures(&[4, 0])];
+    let (compared, different) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    try_damaged("shrink", &files, |damaged, dice, step| {
+        step("open");
+        let Ok(source) = Source::from_bytes("damaged.pdf", damaged.to_vec(), None) else { return };
+        let mut document = Document::default();
+        document.insert(0, &source);
+        step("save");
+        let plain = to_bytes(&document).unwrap();
+        step("shrink");
+        let shrink = [Shrink::Light, Shrink::Medium, Shrink::Strong][dice.roll(3)];
+        let smaller = to_bytes_with(&document, &SaveOptions { shrink }).unwrap();
+        assert!(smaller.len() <= plain.len() + 8, "{} instead of {}", smaller.len(), plain.len());
+        step("compare");
+        let look = |bytes: Vec<u8>| {
+            let mut d = Document::default();
+            d.insert(0, &Source::from_bytes("saved.pdf", bytes, None).unwrap());
+            d.pages.iter().filter_map(|p| draw(p, 0.5, None).ok()).flat_map(|b| b.bgra).collect::<Vec<u8>>()
+        };
+        let (before, after) = (look(plain), look(smaller));
+        let off: f64 = before.iter().zip(&after).map(|(a, b)| a.abs_diff(*b) as f64).sum();
+        let is_same = before.len() == after.len() && off <= 0.2 * before.len() as f64;
+        compared.fetch_add(1, Ordering::Relaxed);
+        different.fetch_add(usize::from(!is_same), Ordering::Relaxed);
+    });
+    let (compared, different) = (compared.into_inner(), different.into_inner());
+    println!("{different} of {compared} looked different when they were smaller");
+    assert!(different * 100 <= compared, "{different} of {compared} looked different when they were smaller");
 }

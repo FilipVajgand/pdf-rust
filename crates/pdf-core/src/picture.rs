@@ -142,26 +142,34 @@ fn describe(dict: &mut Dictionary, pixels: &DynamicImage, colors: &str) {
 fn pack(pixels: &DynamicImage) -> Option<(Stream, u8, Option<Stream>)> {
     let color = pixels.color();
     let mask = color.has_alpha().then(|| pixels.to_rgba8().pixels().map(|p| p.0[3]).collect::<Vec<u8>>());
+    let pack = |data: &[u8], color| pack_rows(data, pixels.width(), pixels.height(), color, CompressionType::Fast);
     let mask = match mask.filter(|mask| mask.iter().any(|a| *a != 255)) {
         Some(mask) => {
-            let mut mask = pack_rows(&mask, pixels, ExtendedColorType::L8)?;
+            let mut mask = pack(&mask, ExtendedColorType::L8)?;
             describe(&mut mask.dict, pixels, "DeviceGray");
             Some(mask)
         }
         None => None,
     };
     if color.has_color() {
-        Some((pack_rows(&pixels.to_rgb8(), pixels, ExtendedColorType::Rgb8)?, 3, mask))
+        Some((pack(&pixels.to_rgb8(), ExtendedColorType::Rgb8)?, 3, mask))
     } else {
-        Some((pack_rows(&pixels.to_luma8(), pixels, ExtendedColorType::L8)?, 1, mask))
+        Some((pack(&pixels.to_luma8(), ExtendedColorType::L8)?, 1, mask))
     }
 }
 
-fn pack_rows(data: &[u8], size: &DynamicImage, color: ExtendedColorType) -> Option<Stream> {
+/// Packs pixels without losing anything.
+pub(crate) fn pack_rows(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    color: ExtendedColorType,
+    how: CompressionType,
+) -> Option<Stream> {
     let mut file = vec![];
-    let encoder = PngEncoder::new_with_quality(&mut file, CompressionType::Fast, FilterType::Adaptive);
-    encoder.write_image(data, size.width(), size.height(), color).ok()?;
-    take_rows(&file, color.channel_count(), size.width())
+    let encoder = PngEncoder::new_with_quality(&mut file, how, FilterType::Adaptive);
+    encoder.write_image(data, width, height, color).ok()?;
+    take_rows(&file, color.channel_count(), width)
 }
 
 /// How many colours a PNG has, if it has 8 bits for each, all rows are in order and nothing is transparent.

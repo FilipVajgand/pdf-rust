@@ -8,11 +8,12 @@ mod outline;
 mod used;
 
 use crate::{
-    Document, EditError,
+    Document, EditError, Shrink,
     objects::{get, get_dict},
+    shrink::shrink,
 };
 use copy::{Copier, Scope};
-use lopdf::{Dictionary, Object, SaveOptions, StringFormat, dictionary};
+use lopdf::{Dictionary, Object, StringFormat, dictionary};
 use std::{
     collections::BTreeMap,
     fmt, fs,
@@ -48,8 +49,34 @@ impl From<std::io::Error> for SaveError {
     }
 }
 
+/// What a file should be like.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveOptions {
+    pub shrink: Shrink,
+}
+
 /// Builds the finished PDF. Nothing of removed pages or replaced text goes in.
 pub fn to_bytes(document: &Document) -> Result<Vec<u8>, SaveError> {
+    write(&mut build(document)?)
+}
+
+/// The same, with some wishes.
+pub fn to_bytes_with(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, SaveError> {
+    let mut file = build(document)?;
+    if let Some(goal) = options.shrink.goal() {
+        shrink(&mut file, &goal)?;
+    }
+    write(&mut file)
+}
+
+pub(crate) fn write(file: &mut lopdf::Document) -> Result<Vec<u8>, SaveError> {
+    let mut bytes = Vec::new();
+    let options = lopdf::SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build();
+    file.save_with_options(&mut bytes, options).map_err(|e| SaveError::Write(e.to_string()))?;
+    Ok(bytes)
+}
+
+fn build(document: &Document) -> Result<lopdf::Document, SaveError> {
     if document.pages.is_empty() {
         return Err(SaveError::Empty);
     }
@@ -97,10 +124,7 @@ pub fn to_bytes(document: &Document) -> Result<Vec<u8>, SaveError> {
     out.trailer.set("Root", root);
     out.trailer.set("Info", info);
     out.trailer.set("ID", vec![random_id(), random_id()]);
-    let mut bytes = Vec::new();
-    let options = SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build();
-    out.save_with_options(&mut bytes, options).map_err(|e| SaveError::Write(e.to_string()))?;
-    Ok(bytes)
+    Ok(out)
 }
 
 /// Saves to `path`. The file there is only replaced once the new one is completely written.

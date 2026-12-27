@@ -18,6 +18,7 @@ mod objects;
 mod picture;
 mod regroup;
 mod save;
+mod shrink;
 mod signature;
 mod source;
 mod textbox;
@@ -46,7 +47,8 @@ pub use marks::{Mark, MarkKind, MarkPart};
 
 pub use objects::NewObjects;
 pub use picture::{NotAPicture, Picture};
-pub use save::{SaveError, save, to_bytes, write_file};
+pub use save::{SaveError, SaveOptions, save, to_bytes, to_bytes_with, write_file};
+pub use shrink::Shrink;
 pub use signature::off_paper;
 pub use source::{OpenError, Source};
 pub use textbox::{Char, Color, FontUse, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};
