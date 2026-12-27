@@ -73,37 +73,57 @@ impl Document {
     }
 }
 
+/// One state of the document. The number tells states apart without comparing them.
+#[derive(Clone, Default)]
+struct State {
+    number: u64,
+    document: Document,
+}
+
+/// Names a state of the document, see [`History::checkpoint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checkpoint(u64);
+
 /// The document with everything needed to undo and redo.
 #[derive(Default)]
 pub struct History {
-    past: Vec<Document>,
-    now: Document,
-    future: Vec<Document>,
+    past: Vec<State>,
+    now: State,
+    future: Vec<State>,
+    /// The number given to the latest state.
+    last: u64,
     join: Option<u64>,
-    /// How many steps `past` had when the document was last saved.
-    saved: Option<usize>,
+    saved: Option<Checkpoint>,
 }
 
 impl History {
+    /// Starts with a document that's already in a file, so there's nothing to save.
     pub fn new(document: Document) -> Self {
-        Self { now: document, saved: Some(0), ..Self::default() }
+        Self { now: State { number: 0, document }, saved: Some(Checkpoint(0)), ..Self::default() }
     }
 
     pub fn now(&self) -> &Document {
-        &self.now
+        &self.now.document
     }
 
     /// Changes the document. Consecutive changes with the same `join` number undo as one step.
     pub fn change(&mut self, join: Option<u64>, f: impl FnOnce(&mut Document)) {
         if join.is_none() || join != self.join {
-            if self.saved.is_some_and(|at| at > self.past.len()) {
-                self.saved = None;
-            }
             self.past.push(self.now.clone());
             self.future.clear();
             self.join = join;
         }
-        f(&mut self.now);
+        f(&mut self.now.document);
+        self.last += 1;
+        self.now.number = self.last;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
     }
 
     pub fn undo(&mut self) -> bool {
@@ -121,11 +141,18 @@ impl History {
     }
 
     pub fn is_saved(&self) -> bool {
-        self.saved == Some(self.past.len())
+        self.saved == Some(Checkpoint(self.now.number))
     }
 
-    pub fn mark_saved(&mut self) {
-        self.saved = Some(self.past.len());
+    /// Names the document as it is now, for [`Self::mark_saved`]. Undo can come back to exactly this
+    /// state, because the next change starts a new step.
+    pub fn checkpoint(&mut self) -> Checkpoint {
         self.join = None;
+        Checkpoint(self.now.number)
+    }
+
+    /// Call this once the state named by `checkpoint` is in a file.
+    pub fn mark_saved(&mut self, at: Checkpoint) {
+        self.saved = Some(at);
     }
 }

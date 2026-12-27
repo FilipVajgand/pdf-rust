@@ -1,9 +1,13 @@
 //! Pictures of pages. They're drawn in the background and kept while they're near the screen.
 
 use crate::Project;
-use gpui::{AppContext, Context, RenderImage, Task};
+use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Task, Window, fill, point, px, size, white};
 use pdf_core::{Page, PageId, Part, kurbo::Rect};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 /// Pages are drawn in squares of this many pixels, so that several processor cores can share the
 /// work, and so that a page magnified a lot only needs the squares on screen.
@@ -25,10 +29,28 @@ pub struct Picture {
     pub failed: bool,
 }
 
+impl Picture {
+    /// Paints the page at `page`, where it's `zoom` times its size in points.
+    pub fn paint(&self, page: Bounds<Pixels>, zoom: f32, window: &mut Window) {
+        window.paint_quad(fill(page, white()));
+        for Piece { area, image } in &self.pieces {
+            let at = |v: f64| px(v as f32 * zoom);
+            let area = Bounds {
+                origin: page.origin + point(at(area.x0), at(area.y0)),
+                size: size(at(area.width()), at(area.height())),
+            };
+            // This only fails when the graphics memory is full. The page then stays white.
+            let _ = window.paint_image(page, area, Corners::default(), image.clone(), 0, false);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Rasters {
     pages: HashMap<PageId, Vec<Layer>>,
     thumbnails: HashMap<PageId, Vec<Layer>>,
+    /// Pages that took too long. Each try could keep a processor core busy for good, so there's only one.
+    stuck: HashSet<PageId>,
     last_layer: u64,
 }
 
@@ -43,7 +65,9 @@ struct Layer {
 
 enum Tile {
     /// Being drawn. Dropping the tasks stops the work, if it hasn't begun.
-    Waiting { _tasks: [Task<()>; 2] },
+    Waiting {
+        _tasks: [Task<()>; 2],
+    },
     Ready(Arc<RenderImage>),
     Failed,
 }
@@ -51,11 +75,22 @@ enum Tile {
 impl Rasters {
     /// A page's picture at `scale` pixels per point. Whatever is missing in `wanted` gets drawn, and
     /// the project is notified when it's there. Both areas are in points from the page's top left.
-    pub fn page(&mut self, page: &Arc<Page>, scale: f32, visible: Rect, wanted: Rect, cx: &mut Context<Project>) -> Picture {
+    pub fn page(
+        &mut self,
+        page: &Arc<Page>,
+        scale: f32,
+        visible: Rect,
+        wanted: Rect,
+        cx: &mut Context<Project>,
+    ) -> Picture {
+        if self.stuck.contains(&page.id) {
+            return Picture { pieces: vec![], failed: true };
+        }
         let layers = self.pages.entry(page.id).or_default();
         let mut picture = show(layers, &mut self.last_layer, page, scale, visible, wanted, cx);
         if !layers[0].covers(visible)
-            && let Some(small) = self.thumbnails.get(&page.id).and_then(|t| t.first()).filter(|t| t.page.turns == page.turns)
+            && let Some(small) =
+                self.thumbnails.get(&page.id).and_then(|t| t.first()).filter(|t| t.page.turns == page.turns)
         {
             picture.pieces.splice(0..0, small.pieces());
         }
@@ -63,9 +98,19 @@ impl Rasters {
     }
 
     pub fn thumbnail(&mut self, page: &Arc<Page>, scale: f32, cx: &mut Context<Project>) -> Picture {
+        if self.stuck.contains(&page.id) {
+            return Picture { pieces: vec![], failed: true };
+        }
         let (w, h) = page.size();
         let all = Rect::new(0.0, 0.0, w, h);
         show(self.thumbnails.entry(page.id).or_default(), &mut self.last_layer, page, scale, all, all, cx)
+    }
+
+    /// Stops trying to draw a page that takes too long.
+    pub fn give_up(&mut self, page: PageId) {
+        self.stuck.insert(page);
+        self.pages.remove(&page);
+        self.thumbnails.remove(&page);
     }
 
     /// Forgets the large pictures of all other pages.
@@ -128,6 +173,7 @@ impl Layer {
 
     fn start(&self, at: (u32, u32), cx: &mut Context<Project>) -> Tile {
         let (id, page, scale, part) = (self.id, self.page.clone(), self.scale, self.part(at));
+        let page_id = page.id;
         let drawing = cx.background_spawn(async move {
             let b = pdf_core::draw(&page, scale, Some(part)).ok()?;
             let picture = image::RgbaImage::from_raw(b.width, b.height, b.bgra)?;
@@ -143,7 +189,7 @@ impl Layer {
         let patience = cx.spawn(async move |project, cx| {
             cx.background_executor().timer(PATIENCE).await;
             let _ = project.update(cx, |p, cx| {
-                p.rasters.finish(id, at, None);
+                p.rasters.give_up(page_id);
                 cx.notify();
             });
         });

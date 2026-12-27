@@ -15,6 +15,32 @@ pub struct Screen {
     pub workspace: Entity<Workspace>,
 }
 
+/// Stands in for the Mac's own question window, so that tests can read and answer it.
+pub struct Question {
+    pub text: String,
+    answers: Vec<String>,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<PromptResponse> for Question {}
+
+impl Focusable for Question {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Question {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus).size_full()
+    }
+}
+
+#[derive(Default)]
+struct Asked(Option<Entity<Question>>);
+
+impl Global for Asked {}
+
 /// Writes a file into this test's own folder.
 pub fn file(name: &str, bytes: &[u8]) -> PathBuf {
     let test = std::thread::current().name().unwrap_or("test").replace("::", "-");
@@ -28,8 +54,18 @@ impl Screen {
     pub fn new(files: &[PathBuf]) -> Self {
         let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let renderer = gpui_platform::current_headless_renderer;
-        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit_assets::Assets), renderer);
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(pdf_app::Assets), renderer);
         cx.update(pdf_app::init);
+        cx.update(|cx| {
+            cx.set_global(Asked::default());
+            cx.set_prompt_builder(|_, message, detail, answers, handle, window, cx| {
+                let text = [message, detail.unwrap_or_default()].join("\n").trim().to_owned();
+                let answers = answers.iter().map(|a| a.label().to_string()).collect();
+                let question = cx.new(|cx| Question { text, answers, focus: cx.focus_handle() });
+                cx.set_global(Asked(Some(question.clone())));
+                handle.with_view(question, window, cx)
+            });
+        });
         let (files, mut workspace) = (files.to_vec(), None);
         let window = cx
             .open_window(size(px(1100.), px(760.)), |window, cx| {
@@ -108,7 +144,8 @@ impl Screen {
 
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
-            let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), ..Default::default() };
+            let key =
+                Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), ..Default::default() };
             self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.settle();
         }
@@ -133,6 +170,47 @@ impl Screen {
         std::fs::create_dir_all(&folder).unwrap();
         picture.save(folder.join(format!("{name}.png"))).unwrap();
         picture
+    }
+
+    /// The question on screen, if there is one.
+    pub fn question(&mut self) -> Option<String> {
+        self.cx.update(|cx| cx.global::<Asked>().0.clone().map(|q| q.read(cx).text.clone()))
+    }
+
+    pub fn answer(&mut self, answer: &str) {
+        self.cx.update(|cx| {
+            let question = cx.global_mut::<Asked>().0.take().expect("there is a question");
+            question.update(cx, |q, cx| {
+                let index = q.answers.iter().position(|a| a == answer);
+                cx.emit(PromptResponse(index.unwrap_or_else(|| panic!("no {answer:?} in {:?}", q.answers))));
+            });
+        });
+        self.settle();
+    }
+
+    /// Answers the save dialog with this path, and returns what the app suggested once it has asked.
+    pub fn save_to(&mut self, path: Option<PathBuf>) -> std::rc::Rc<std::cell::RefCell<Option<PathBuf>>> {
+        let suggested = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let seen = suggested.clone();
+        self.cx.update(|cx| {
+            cx.set_global(pdf_app::AskWhere(Box::new(move |folder, name| {
+                *seen.borrow_mut() = Some(folder.join(name));
+                path.clone()
+            })))
+        });
+        suggested
+    }
+
+    pub fn is_open(&mut self) -> bool {
+        self.cx.update_window(self.window, |_, _, _| ()).is_ok()
+    }
+
+    /// Positions of the selected pages, starting at 1.
+    pub fn selected(&mut self) -> Vec<usize> {
+        self.project(|p, _| {
+            let pages = p.document().pages.iter().enumerate();
+            pages.filter(|(_, page)| p.selected().contains(&page.id)).map(|(i, _)| i + 1).collect()
+        })
     }
 
     pub fn project<R>(&mut self, f: impl FnOnce(&Project, &App) -> R) -> R {
@@ -160,7 +238,9 @@ impl Screen {
     /// Where a page's thumbnail is in the window.
     pub fn thumbnail(&mut self, index: usize) -> Bounds<Pixels> {
         let (id, workspace) = (self.page_id(index), self.workspace.clone());
-        self.cx.update(|cx| workspace.read(cx).sidebar.read(cx).thumbnail_bounds(id)).expect("the thumbnail is on screen")
+        self.cx
+            .update(|cx| workspace.read(cx).sidebar.read(cx).thumbnail_bounds(id))
+            .expect("the thumbnail is on screen")
     }
 
     /// Where a page is in the window, which may be partly scrolled out of sight.

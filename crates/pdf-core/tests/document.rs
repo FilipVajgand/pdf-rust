@@ -139,7 +139,8 @@ fn saved_marker_follows_undo() {
     assert!(h.is_saved());
     h.change(Some(1), |d| d.rotate(&page, 1));
     assert!(!h.is_saved());
-    h.mark_saved();
+    let written = h.checkpoint();
+    h.mark_saved(written);
     // Typing on after a save must count as unsaved, even within one burst.
     h.change(Some(1), |d| d.rotate(&page, 1));
     assert!(!h.is_saved());
@@ -149,4 +150,29 @@ fn saved_marker_follows_undo() {
     assert!(!h.is_saved());
     h.redo();
     assert!(h.is_saved());
+}
+
+#[test]
+fn a_change_made_while_saving_counts_as_unsaved() {
+    let mut h = History::new(file("a", 1));
+    let page = ids(h.now(), &[0]);
+    h.change(Some(1), |d| d.rotate(&page, 1));
+    let written = h.checkpoint();
+    h.change(Some(1), |d| d.rotate(&page, 1));
+    h.mark_saved(written);
+    assert!(!h.is_saved());
+    h.undo();
+    assert!(h.is_saved(), "undo comes back to exactly what was saved");
+}
+
+#[test]
+fn a_different_change_after_undo_counts_as_unsaved() {
+    let mut h = History::new(file("a", 1));
+    let page = ids(h.now(), &[0]);
+    h.change(None, |d| d.rotate(&page, 1));
+    let written = h.checkpoint();
+    h.undo();
+    h.change(None, |d| d.rotate(&page, 2));
+    h.mark_saved(written);
+    assert!(!h.is_saved());
 }

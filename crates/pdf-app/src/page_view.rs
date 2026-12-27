@@ -1,6 +1,6 @@
 //! The pages in the middle of the window, one below the other.
 
-use crate::{Project, look::Look, raster::Picture};
+use crate::{Project, look::Look, project::ProjectEvent, raster::Picture};
 use gpui::*;
 use pdf_core::{Page, PageId, kurbo};
 use std::sync::Arc;
@@ -42,6 +42,12 @@ struct Drawn {
 impl PageView {
     pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&project, |view, _, event, cx| {
+            if let ProjectEvent::ShowPage(page) = event {
+                view.show_page(*page, cx);
+            }
+        })
+        .detach();
         Self {
             project,
             focus: cx.focus_handle(),
@@ -147,7 +153,11 @@ impl PageView {
     /// Zooms to the next larger or smaller step around the middle of the view.
     pub fn zoom_step(&mut self, larger: bool, cx: &mut Context<Self>) {
         let now = self.zoom(cx);
-        let next = if larger { STEPS.into_iter().find(|s| *s > now * 1.01) } else { STEPS.into_iter().rfind(|s| *s < now * 0.99) };
+        let next = if larger {
+            STEPS.into_iter().find(|s| *s > now * 1.01)
+        } else {
+            STEPS.into_iter().rfind(|s| *s < now * 0.99)
+        };
         if let Some(next) = next {
             self.zoom_to(next, self.bounds.center(), cx);
         }
@@ -161,12 +171,23 @@ impl PageView {
         self.zoom = None;
     }
 
-    /// Scrolls so that a page starts at the top.
+    /// Scrolls so that a page starts at the top, unless all of it is in sight already.
     pub fn show_page(&mut self, page: PageId, cx: &mut Context<Self>) {
-        if let Some(spot) = self.layout(cx).0.into_iter().find(|s| s.page.id == page) {
-            self.scroll.y = spot.area.origin.y - px(MARGIN);
+        let Some(now) = self.page_bounds(page, cx) else { return };
+        if now.top() < self.bounds.top() || now.bottom() > self.bounds.bottom() {
+            self.scroll.y += now.top() - self.bounds.top() - px(MARGIN);
             self.keep_in_reach(cx);
             cx.notify();
+        }
+    }
+
+    /// Tells the project which page is in the middle of the view.
+    fn follow(&self, cx: &mut Context<Self>) {
+        let middle = self.bounds.center().y;
+        let distance = |s: &Spot| f32::from((s.area.top() - middle).max(middle - s.area.bottom())).max(0.);
+        let nearest = self.spots(cx).into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        if let Some(spot) = nearest {
+            self.project.update(cx, |p, cx| p.look_at(spot.page.id, cx));
         }
     }
 
@@ -177,6 +198,7 @@ impl PageView {
         } else {
             self.scroll -= delta;
             self.keep_in_reach(cx);
+            self.follow(cx);
             cx.notify();
         }
         cx.stop_propagation();
@@ -202,7 +224,12 @@ impl PageView {
                     let part = part.intersect(&spot.area);
                     let from = part.origin - spot.area.origin;
                     let points = |v: Pixels| f32::from(v) as f64 / zoom as f64;
-                    kurbo::Rect::new(points(from.x), points(from.y), points(from.x + part.size.width), points(from.y + part.size.height))
+                    kurbo::Rect::new(
+                        points(from.x),
+                        points(from.y),
+                        points(from.x + part.size.width),
+                        points(from.y + part.size.height),
+                    )
                 };
                 let scale = zoom * self.density;
                 let picture = project.rasters.page(&spot.page, scale, on_page(bounds), on_page(ahead), cx);
@@ -225,7 +252,7 @@ impl DilateY for Bounds<Pixels> {
 }
 
 fn paint(bounds: Bounds<Pixels>, pages: Vec<Drawn>, window: &mut Window, cx: &mut App) {
-    window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
         window.paint_quad(fill(bounds, Look::of(cx).desk));
         for page in pages {
             let shadow = BoxShadow {
@@ -236,18 +263,11 @@ fn paint(bounds: Bounds<Pixels>, pages: Vec<Drawn>, window: &mut Window, cx: &mu
                 inset: false,
             };
             window.paint_drop_shadows(page.area, Corners::default(), &[shadow]);
-            window.paint_quad(fill(page.area, white()));
-            for piece in page.picture.pieces {
-                let at = |v: f64| px(v as f32 * page.zoom);
-                let area = Bounds {
-                    origin: page.area.origin + point(at(piece.area.x0), at(piece.area.y0)),
-                    size: size(at(piece.area.width()), at(piece.area.height())),
-                };
-                let _ = window.paint_image(page.area, area, Corners::default(), piece.image, 0, false);
-            }
+            page.picture.paint(page.area, page.zoom, window);
             if page.picture.failed {
                 let text = SharedString::from("This page can't be drawn.");
-                let run = TextRun { len: text.len(), font: window.text_style().font(), color: black(), ..Default::default() };
+                let run =
+                    TextRun { len: text.len(), font: window.text_style().font(), color: black(), ..Default::default() };
                 let line = window.text_system().shape_line(text, px(14.), &[run], None);
                 let at = page.area.origin + point((page.area.size.width - line.width) / 2., px(40.));
                 let _ = line.paint(at, px(20.), TextAlign::Left, None, window, cx);
@@ -266,11 +286,8 @@ impl Render for PageView {
             .on_scroll(cx.listener(Self::scrolled))
             .on_pinch(cx.listener(Self::pinched))
             .child(
-                canvas(
-                    move |bounds, window, cx| this.update(cx, |view, cx| view.prepare(bounds, window, cx)),
-                    |bounds, pages, window, cx| paint(bounds, pages, window, cx),
-                )
-                .size_full(),
+                canvas(move |bounds, window, cx| this.update(cx, |view, cx| view.prepare(bounds, window, cx)), paint)
+                    .size_full(),
             )
     }
 }

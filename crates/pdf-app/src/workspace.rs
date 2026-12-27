@@ -2,33 +2,83 @@
 
 use crate::{
     PageView, Project, Sidebar,
+    actions::*,
+    dialogs::{self, ask, file_name, tell},
     look::{Look, TOOLBAR},
+    mac,
 };
+use futures::{FutureExt, future::Shared};
 use gpui::{prelude::FluentBuilder, *};
-use gpui_component::{IconName, Sizable, TitleBar, button::*};
-use pdf_core::{OpenError, Source};
-use std::path::{Path, PathBuf};
+use gpui_component::{Disableable, IconName, Sizable, TitleBar, WindowExt, button::*, notification::Notification};
+use pdf_core::{Document, OpenError, Source};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub struct Workspace {
     pub project: Entity<Project>,
     pub view: Entity<PageView>,
     pub sidebar: Entity<Sidebar>,
     focus: FocusHandle,
+    /// Files are being opened.
+    is_opening: bool,
+    /// The question about unsaved changes is on screen.
+    is_closing: bool,
+    /// The save that's running, if any.
+    saving: Option<Shared<Task<()>>>,
+    /// It was said that saved copies don't ask for a password.
+    knows_about_password: bool,
 }
+
+/// Every open window.
+#[derive(Default)]
+struct Windows(Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
+
+impl Global for Windows {}
+
+/// Files you were told about, because they're locked or signed. You're told once.
+#[derive(Default)]
+struct Told(HashSet<PathBuf>);
+
+impl Global for Told {}
 
 impl Workspace {
     /// Opens these files as one document. Without files, the window waits for a drop.
     pub fn open(files: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let workspace = cx.new(|cx| {
             let project = cx.new(|_| Project::default());
-            cx.observe(&project, |_, _, cx| cx.notify()).detach();
+            let view = cx.new(|cx| PageView::new(project.clone(), cx));
             let this = cx.weak_entity();
+            let sidebar = cx.new(|cx| Sidebar::new(project.clone(), this, cx));
+            cx.observe_in(&project, window, |_, project, window, cx| {
+                let document = project.read(cx);
+                window.set_window_title(&document.name());
+                window.set_window_edited(!document.is_saved());
+                window.set_document_path(document.path());
+                mac::set_unsaved(project.entity_id(), !document.is_saved());
+                cx.notify();
+            })
+            .detach();
+            cx.on_release(|w: &mut Self, _| mac::set_unsaved(w.project.entity_id(), false)).detach();
+            // Pages and lists come and go. Shortcuts keep working when the one with the focus is gone.
+            cx.on_focus_lost(window, |w: &mut Self, window, cx| window.focus(&w.focus, cx)).detach();
             Self {
-                view: cx.new(|cx| PageView::new(project.clone(), cx)),
-                sidebar: cx.new(|cx| Sidebar::new(project.clone(), this, cx)),
-                focus: cx.focus_handle(),
                 project,
+                view,
+                sidebar,
+                focus: cx.focus_handle(),
+                is_opening: false,
+                is_closing: false,
+                saving: None,
+                knows_about_password: false,
             }
+        });
+        let this = workspace.downgrade();
+        cx.default_global::<Windows>().0.push((window.window_handle(), this.clone()));
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |w, cx| w.close_or_ask(window, cx)).unwrap_or(true)
         });
         workspace.update(cx, |w, cx| {
             window.focus(&w.focus, cx);
@@ -37,104 +87,248 @@ impl Workspace {
         workspace
     }
 
+    // Opening files
+
     /// Adds files' pages before position `at`, or at the end.
-    pub fn add_files(&mut self, files: &[PathBuf], mut at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let reading: Vec<_> = files
-            .iter()
-            .cloned()
-            .map(|path| (path.clone(), cx.background_spawn(async move { Source::open(&path, None) })))
-            .collect();
+    pub fn add_files(&mut self, files: &[PathBuf], at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.is_opening = true;
+        let read = |path: PathBuf, password: Option<String>| async move { Source::open(&path, password.as_deref()) };
+        let files: Vec<_> =
+            files.iter().map(|path| (path.clone(), cx.background_spawn(read(path.clone(), None)))).collect();
         cx.spawn_in(window, async move |this, cx| {
-            let mut refused = vec![];
-            for (path, source) in reading {
-                match source.await {
-                    Ok(source) => {
-                        this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.insert(at, &source, cx)))?;
-                        at = at.map(|at| at + source.page_ids.len());
-                    }
+            let count = files.len();
+            let (mut opened, mut refused) = (vec![], vec![]);
+            for (path, reading) in files {
+                let mut result = reading.await;
+                while let Err(e @ (OpenError::NeedsPassword | OpenError::WrongPassword)) = &result {
+                    let again = matches!(e, OpenError::WrongPassword);
+                    let Some(password) = dialogs::password(&path, again, cx).await else { break };
+                    result = cx.background_spawn(read(path.clone(), Some(password))).await;
+                }
+                match result {
+                    Ok(source) => opened.push(source),
+                    // You closed the question, so there's nothing to add.
+                    Err(OpenError::NeedsPassword | OpenError::WrongPassword) => {}
                     Err(e) => refused.push((path, e)),
                 }
             }
+            allow_locked(&mut opened, count, cx).await;
+            this.update(cx, |w, cx| {
+                w.is_opening = false;
+                w.project.update(cx, |p, cx| p.insert(at, &opened, cx));
+                opened.iter().filter_map(|s| s.path.as_deref()).for_each(|path| cx.add_recent_document(path));
+            })?;
+            warn_about_signed(&opened, count, cx).await;
             if !refused.is_empty() {
-                this.update_in(cx, |_, window, cx| refuse(&refused, window, cx))?;
+                say_refused(&refused, cx).await;
             }
             anyhow::Ok(())
         })
-        .detach();
+        .detach_and_log_err(cx);
     }
 
     /// Asks for files to add.
     pub fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add".into()) };
-        let chosen = cx.prompt_for_paths(options);
+        let chosen = cx.prompt_for_paths(which_files("Add"));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(files))) = chosen.await {
                 this.update_in(cx, |w, window, cx| w.add_files(&files, None, window, cx))?;
             }
             anyhow::Ok(())
         })
+        .detach_and_log_err(cx);
+    }
+
+    // Saving
+
+    /// Saves the document. Asks for a place if there's none yet, or if `elsewhere` is set. The task
+    /// says whether it was saved.
+    fn save(&mut self, elsewhere: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        cx.spawn_in(window, async move |this, cx| {
+            let known = this.update(cx, |w, cx| {
+                let project = w.project.read(cx);
+                let path = project.path().filter(|_| !elsewhere).map(Path::to_path_buf);
+                (!project.document().pages.is_empty()).then(|| (path, project.folder(), project.suggested_name()))
+            });
+            let Ok(Some((known, folder, name))) = known else { return false };
+            if !may_drop_password(&this, cx).await {
+                return false;
+            }
+            let path = match known {
+                Some(path) => path,
+                None => match dialogs::save_where(&folder, &name, cx).await {
+                    Some(path) => path,
+                    None => return false,
+                },
+            };
+            let Ok((document, at)) = this.update(cx, |w, cx| w.project.update(cx, |p, _| p.to_save())) else {
+                return false;
+            };
+            let writing = write(document, path.clone(), cx);
+            // Closing the window waits for this.
+            let (done, wait) = futures::channel::oneshot::channel::<()>();
+            let _ = this.update(cx, |w, cx| w.saving = Some(cx.background_spawn(async { _ = wait.await }).shared()));
+            let is_saved = writing.await;
+            if is_saved {
+                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(at, path, cx)));
+            }
+            drop(done);
+            is_saved
+        })
+    }
+
+    /// Saves the selected pages as a file of their own.
+    fn save_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        if project.selected().is_empty() {
+            return;
+        }
+        let document = project.document().only(project.selected());
+        let (folder, name) = (project.folder(), project.suggested_name_for_selected());
+        cx.spawn_in(window, async move |this, cx| {
+            if may_drop_password(&this, cx).await
+                && let Some(path) = dialogs::save_where(&folder, &name, cx).await
+                && write(document, path.clone(), cx).await
+            {
+                // Nothing else in the window changes, so say it.
+                let text = SharedString::from(format!("Saved “{}”", file_name(&path)));
+                let _ = cx.update(|window, cx| window.push_notification(Notification::success(text), cx));
+            }
+        })
         .detach();
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let zoom = self.view.read(cx).zoom(cx);
-        let view = self.view.clone();
-        let zoom_button = |id: &'static str, icon: IconName, larger: bool| {
-            let view = view.clone();
-            Button::new(id).ghost().small().icon(icon).on_click(move |_, _, cx| view.update(cx, |v, cx| v.zoom_step(larger, cx)))
-        };
-        TitleBar::new().h(TOOLBAR).child(div().flex_1()).when(!self.project.read(cx).document().pages.is_empty(), |bar| {
-            bar.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pr_3()
-                    .child(zoom_button("zoom-out", IconName::Minus, false))
-                    .child(
-                        Button::new("zoom-fit").ghost().small().w(px(56.)).label(format!("{:.0}%", zoom * 100.)).on_click({
-                            let view = self.view.clone();
-                            move |_, _, cx| view.update(cx, |v, cx| v.zoom_to_fit(cx))
-                        }),
-                    )
-                    .child(zoom_button("zoom-in", IconName::Plus, true)),
-            )
+    // Closing
+
+    /// Whether the window can close right now. If not, it asks what to do with the changes.
+    fn close_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.project.read(cx).is_saved() && self.saving.is_none() {
+            return true;
+        }
+        let closing = self.may_close(window, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            if closing.await {
+                let _ = cx.update(|window, _| window.remove_window());
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// Asks about unsaved changes. The task says whether the window may close.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if std::mem::replace(&mut self.is_closing, true) {
+            return Task::ready(false);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Some(saving)) = this.update(cx, |w, _| w.saving.take()) {
+                saving.await;
+            }
+            let unsaved = this.update(cx, |w, cx| {
+                let project = w.project.read(cx);
+                (!project.is_saved()).then(|| project.name())
+            });
+            let may_close = if let Ok(Some(name)) = unsaved {
+                let text = format!("Save your changes to “{name}”?");
+                let answers =
+                    [PromptButton::ok("Save"), PromptButton::new("Don't save"), PromptButton::cancel("Cancel")];
+                match ask(PromptLevel::Warning, &text, "", &answers, cx).await {
+                    Some(0) => match this.update_in(cx, |w, window, cx| w.save(false, window, cx)) {
+                        Ok(saving) => saving.await,
+                        Err(_) => false,
+                    },
+                    Some(1) => true,
+                    _ => false,
+                }
+            } else {
+                true
+            };
+            let _ = this.update(cx, |w, _| w.is_closing = false);
+            may_close
         })
     }
-}
 
-/// Says which files couldn't be opened, and why.
-fn refuse(files: &[(PathBuf, OpenError)], window: &mut Window, cx: &mut App) {
-    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let title = match files {
-        [(path, _)] => format!("“{}” couldn't be opened.", name(path)),
-        _ => format!("{} files couldn't be opened.", files.len()),
-    };
-    let detail: Vec<String> = match files {
-        [(_, why)] => vec![why.to_string()],
-        _ => files.iter().map(|(path, why)| format!("{}: {why}", name(path))).collect(),
-    };
-    drop(window.prompt(PromptLevel::Warning, &title, Some(&detail.join("\n")), &["OK"], cx));
+    // What it looks like
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (look, project) = (Look::of(cx), self.project.read(cx));
+        if project.document().pages.is_empty() {
+            return TitleBar::new().h(TOOLBAR);
+        }
+        let is_saved = project.is_saved();
+        let name = div()
+            .min_w_0()
+            .flex()
+            .gap_2()
+            .text_size(px(13.))
+            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(project.name()))
+            .when(!is_saved, |d| d.child(div().flex_none().text_color(look.faint).child("Edited")));
+        let zoom = self.view.read(cx).zoom(cx);
+        let zoom_button = |id: &'static str, icon: IconName, action: Box<dyn Action>| {
+            let button = Button::new(id).ghost().small().icon(icon);
+            button.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+        let fit =
+            Button::new("fit").ghost().small().w(px(56.)).label(format!("{:.0}%", zoom * 100.)).tooltip("Fit width");
+        let (label, is_off) = if project.path().is_some() { ("Save", is_saved) } else { ("Save as…", false) };
+        let save = Button::new("save").primary().small().label(label).disabled(is_off);
+        TitleBar::new().h(TOOLBAR).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pr_3()
+                .child(name)
+                .child(div().flex_1())
+                .child(zoom_button("zoom-out", IconName::Minus, Box::new(ZoomOut)))
+                .child(fit.on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomToFit), cx)))
+                .child(zoom_button("zoom-in", IconName::Plus, Box::new(ZoomIn)))
+                .child(div().w_2())
+                .child(save.on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx))),
+        )
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(cx);
+        if !self.project.read(cx).document().pages.is_empty() {
+            let pages = div().flex_1().min_w_0().child(self.view.clone());
+            return div().flex().child(self.sidebar.clone()).child(pages);
+        }
+        let choose = cx.listener(|w: &mut Self, _: &ClickEvent, window, cx| w.choose_files(window, cx));
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(look.desk)
+            .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                let look = Look::of(cx);
+                style.bg(look.desk.blend(look.accent.opacity(0.18)))
+            })
+            .child(div().text_size(px(22.)).text_color(look.text).child("Drop PDFs here"))
+            .child(Button::new("choose").small().label("Choose files…").on_click(choose))
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let is_empty = self.project.read(cx).document().pages.is_empty();
-        let body = if is_empty {
-            let choose = cx.listener(|w: &mut Self, _: &ClickEvent, window, cx| w.choose_files(window, cx));
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .bg(look.desk)
-                .child(div().text_size(px(22.)).text_color(look.text).child("Drop PDFs here"))
-                .child(Button::new("choose").small().label("Choose files…").on_click(choose))
-        } else {
-            div().flex().child(self.sidebar.clone()).child(div().flex_1().min_w_0().child(self.view.clone()))
+        let project = |f: fn(&mut Project, &mut Context<Project>)| {
+            move |w: &mut Self, cx: &mut Context<Self>| w.project.update(cx, f)
         };
+        let view = |f: fn(&mut PageView, &mut Context<PageView>)| {
+            move |w: &mut Self, cx: &mut Context<Self>| w.view.update(cx, f)
+        };
+        let (undo, redo, select_all) = (project(Project::undo), project(Project::redo), project(Project::select_all));
+        let (left, right) = (project(|p, cx| p.rotate(-1, cx)), project(|p, cx| p.rotate(1, cx)));
+        let delete = project(Project::delete);
+        let (zoom_in, zoom_out) = (view(|v, cx| v.zoom_step(true, cx)), view(|v, cx| v.zoom_step(false, cx)));
+        let fit = view(PageView::zoom_to_fit);
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -142,9 +336,180 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .text_color(look.text)
+            .text_color(Look::of(cx).text)
+            .on_action(cx.listener(|w, _: &AddPdf, window, cx| w.choose_files(window, cx)))
+            .on_action(cx.listener(|w, _: &Save, window, cx| w.save(false, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &SaveAs, window, cx| w.save(true, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &SaveSelectedPages, window, cx| w.save_selected(window, cx)))
+            .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
+                if w.close_or_ask(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(move |w, _: &Undo, _, cx| undo(w, cx)))
+            .on_action(cx.listener(move |w, _: &Redo, _, cx| redo(w, cx)))
+            .on_action(cx.listener(move |w, _: &SelectAll, _, cx| select_all(w, cx)))
+            .on_action(cx.listener(move |w, _: &RotateLeft, _, cx| left(w, cx)))
+            .on_action(cx.listener(move |w, _: &RotateRight, _, cx| right(w, cx)))
+            .on_action(cx.listener(move |w, _: &DeletePages, _, cx| delete(w, cx)))
+            .on_action(cx.listener(move |w, _: &ZoomIn, _, cx| zoom_in(w, cx)))
+            .on_action(cx.listener(move |w, _: &ZoomOut, _, cx| zoom_out(w, cx)))
+            .on_action(cx.listener(move |w, _: &ZoomToFit, _, cx| fit(w, cx)))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_drop(cx.listener(|w, files: &ExternalPaths, window, cx| w.add_files(files.paths(), None, window, cx)))
             .child(self.toolbar(cx))
-            .child(body.flex_1().min_h_0())
+            .child(self.body(cx).flex_1().min_h_0())
     }
+}
+
+// Things that concern all windows
+
+/// Opens each file in a window of its own. A window that's still empty is used first.
+pub fn open_files(files: &[PathBuf], cx: &mut App) {
+    for file in files {
+        let windows = std::mem::take(&mut cx.default_global::<Windows>().0);
+        let windows: Vec<_> = windows.into_iter().filter(|(_, w)| w.upgrade().is_some()).collect();
+        cx.set_global(Windows(windows.clone()));
+        let empty = windows.into_iter().find_map(|(window, workspace)| {
+            let workspace = workspace.upgrade()?;
+            let w = workspace.read(cx);
+            (!w.is_opening && w.project.read(cx).is_new()).then_some((window, workspace))
+        });
+        let Some((window, workspace)) = empty else {
+            crate::open_window(vec![file.clone()], cx);
+            continue;
+        };
+        let _ = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            workspace.update(cx, |w, cx| w.add_files(std::slice::from_ref(file), None, window, cx));
+        });
+    }
+}
+
+/// Asks which files to open.
+pub fn choose_and_open(cx: &mut App) {
+    let chosen = cx.prompt_for_paths(which_files("Open"));
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(files))) = chosen.await {
+            cx.update(|cx| open_files(&files, cx));
+        }
+    })
+    .detach();
+}
+
+/// Ends the app, after asking about unsaved changes in every window.
+pub fn quit(cx: &mut App) {
+    let windows = cx.default_global::<Windows>().0.clone();
+    cx.spawn(async move |cx| {
+        for (window, workspace) in windows {
+            let asking = window.update(cx, |_, window, cx| {
+                let workspace = workspace.upgrade()?;
+                let is_saved = workspace.read(cx).project.read(cx).is_saved();
+                if !is_saved {
+                    window.activate_window();
+                }
+                Some(workspace.update(cx, |w, cx| w.may_close(window, cx)))
+            });
+            if let Ok(Some(asking)) = asking
+                && !asking.await
+            {
+                return;
+            }
+        }
+        mac::forget_unsaved();
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+fn which_files(button: &'static str) -> PathPromptOptions {
+    PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(button.into()) }
+}
+
+// Notices about files
+
+/// "this PDF", or which ones when there are more.
+fn which(some: &[&Arc<Source>], of: usize) -> String {
+    match some {
+        [_] if of == 1 => "this PDF".into(),
+        [a] => format!("“{}”", a.name),
+        [a, b] => format!("“{}” and “{}”", a.name, b.name),
+        _ => format!("{} of these PDFs", some.len()),
+    }
+}
+
+/// Asks whether you may change files whose author locked them, and leaves them out if not.
+async fn allow_locked(files: &mut Vec<Arc<Source>>, count: usize, cx: &mut AsyncWindowContext) {
+    let Ok(told) = cx.update(|_, cx| cx.default_global::<Told>().0.clone()) else { return };
+    let is_new = |s: &&Arc<Source>| s.restricted && !s.path.as_ref().is_some_and(|p| told.contains(p));
+    let locked: Vec<_> = files.iter().filter(is_new).collect();
+    if locked.is_empty() {
+        return;
+    }
+    let text = format!("The author marked {} as not to be changed.", which(&locked, count));
+    let answers = [PromptButton::ok("Continue"), PromptButton::cancel("Cancel")];
+    if ask(PromptLevel::Info, &text, "Continue only if you have the right to.", &answers, cx).await == Some(0) {
+        let paths: Vec<_> = locked.iter().filter_map(|s| s.path.clone()).collect();
+        let _ = cx.update(|_, cx| cx.default_global::<Told>().0.extend(paths));
+    } else {
+        files.retain(|s| !is_new(&s));
+    }
+}
+
+async fn warn_about_signed(files: &[Arc<Source>], count: usize, cx: &mut AsyncWindowContext) {
+    let signed: Vec<_> = files.iter().filter(|s| s.signed).collect();
+    let (text, detail) = match &signed[..] {
+        [] => return,
+        [_] if count == 1 => ("This PDF has a digital signature.".into(), "Saving changes will break it."),
+        [one] => (format!("“{}” has a digital signature.", one.name), "Saving changes will break it."),
+        some => (format!("{} have a digital signature.", which(some, count)), "Saving changes will break them."),
+    };
+    tell(PromptLevel::Info, &text, detail, cx).await;
+}
+
+/// Says which files couldn't be opened, and why.
+async fn say_refused(files: &[(PathBuf, OpenError)], cx: &mut AsyncWindowContext) {
+    let (title, detail) = match files {
+        [(path, why)] => (format!("“{}” couldn't be opened.", file_name(path)), why.to_string()),
+        _ => {
+            let lines: Vec<_> = files.iter().map(|(path, why)| format!("{}: {why}", file_name(path))).collect();
+            (format!("{} files couldn't be opened.", files.len()), lines.join("\n"))
+        }
+    };
+    tell(PromptLevel::Warning, &title, &detail, cx).await;
+}
+
+/// Says once that a copy of a file with a password doesn't have one.
+async fn may_drop_password(this: &WeakEntity<Workspace>, cx: &mut AsyncWindowContext) -> bool {
+    let is_news = this.update(cx, |w, cx| {
+        let pages = &w.project.read(cx).document().pages;
+        !w.knows_about_password && pages.iter().any(|p| p.source.had_password)
+    });
+    if !matches!(is_news, Ok(true)) {
+        return is_news.is_ok();
+    }
+    let answers = [PromptButton::ok("Save"), PromptButton::cancel("Cancel")];
+    let text = "The saved copy won't ask for a password.";
+    let go_on = ask(PromptLevel::Info, text, "", &answers, cx).await == Some(0);
+    let _ = this.update(cx, |w, _| w.knows_about_password = go_on);
+    go_on
+}
+
+/// Writes a file in the background. Says so if that fails.
+fn write(document: Document, path: PathBuf, cx: &mut AsyncWindowContext) -> Task<bool> {
+    let writing = cx.background_spawn({
+        let path = path.clone();
+        async move { pdf_core::save(&document, &path) }
+    });
+    cx.spawn(async move |cx| match writing.await {
+        Ok(()) => {
+            let _ = cx.update(|_, cx| cx.add_recent_document(&path));
+            true
+        }
+        Err(e) => {
+            let title = format!("“{}” couldn't be saved.", file_name(&path));
+            tell(PromptLevel::Warning, &title, &e.to_string(), cx).await;
+            false
+        }
+    })
 }

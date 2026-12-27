@@ -4535,6 +4535,7 @@ name = "pdf-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -4542,7 +4543,9 @@ dependencies = [
  "gpui_platform_apple",
  "image",
  "lopdf",
+ "objc2 0.6.5",
  "pdf-core",
+ "url",
 ]
 
 [[package]]

@@ -12,6 +12,9 @@ hayro = "0.10"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 fontdb = "0.24"
 anyhow = "1"
+futures = "0.3"
+objc2 = "0.6"
+url = "2"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 gpui_platform_apple = "0.3"

@@ -2,13 +2,29 @@
 
 use crate::raster::Rasters;
 use gpui::*;
-use pdf_core::{Document, History, PageId, Source};
-use std::sync::Arc;
+use pdf_core::{Checkpoint, Document, History, Page, PageId, Source};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub enum ProjectEvent {
+    /// Something happened to this page, so it should be on screen.
+    ShowPage(PageId),
+    /// Scrolling brought this page to the middle of the window.
+    PageInView(PageId),
+}
+
+impl EventEmitter<ProjectEvent> for Project {}
 
 #[derive(Default)]
 pub struct Project {
     history: History,
     selected: Vec<PageId>,
+    /// Where a selection made with Shift starts.
+    anchor: Option<PageId>,
+    /// The file that Save writes to. It's unknown until the first save.
+    path: Option<PathBuf>,
     pub rasters: Rasters,
 }
 
@@ -17,19 +33,250 @@ impl Project {
         self.history.now()
     }
 
+    /// True until the first file is opened.
+    pub fn is_new(&self) -> bool {
+        self.document().pages.is_empty() && !self.history.can_undo() && !self.history.can_redo()
+    }
+
+    /// Adds files' pages before position `at`, or at the end, and selects them.
+    pub fn insert(&mut self, at: Option<usize>, mut sources: &[Arc<Source>], cx: &mut Context<Self>) {
+        if self.is_new()
+            && let [first, rest @ ..] = sources
+        {
+            // The first file is where the document starts, so undo doesn't take it away.
+            let mut document = Document::default();
+            let pages = document.insert(0, first);
+            self.history = History::new(document);
+            self.select(pages.into_iter().take(1).collect(), cx);
+            sources = rest;
+            if !sources.is_empty() {
+                self.history.change(None, |d| {
+                    sources.iter().for_each(|s| drop(d.insert(usize::MAX, s)));
+                });
+            }
+        } else if !sources.is_empty() {
+            let mut at = at.unwrap_or(usize::MAX).min(self.document().pages.len());
+            let mut new = vec![];
+            self.history.change(None, |d| {
+                for source in sources {
+                    let pages = d.insert(at, source);
+                    at += pages.len();
+                    new.extend(pages);
+                }
+            });
+            self.select_and_show(new, cx);
+        }
+        cx.notify();
+    }
+
+    // Selecting pages
+
     pub fn selected(&self) -> &[PageId] {
         &self.selected
     }
 
-    /// Adds files' pages before position `at`, or at the end.
-    pub fn insert(&mut self, at: Option<usize>, source: &Arc<Source>, cx: &mut Context<Self>) {
-        let first = self.document().pages.is_empty();
-        self.history.change(None, |d| {
-            d.insert(at.unwrap_or(usize::MAX), source);
-        });
-        if first {
-            self.selected = self.document().pages.first().map(|p| p.id).into_iter().collect();
+    fn position(&self, page: PageId) -> Option<usize> {
+        self.document().pages.iter().position(|p| p.id == page)
+    }
+
+    pub fn select(&mut self, pages: Vec<PageId>, cx: &mut Context<Self>) {
+        self.anchor = pages.first().copied();
+        self.selected = pages;
+        cx.notify();
+    }
+
+    fn select_and_show(&mut self, pages: Vec<PageId>, cx: &mut Context<Self>) {
+        if let Some(page) = pages.first() {
+            cx.emit(ProjectEvent::ShowPage(*page));
+        }
+        self.select(pages, cx);
+    }
+
+    /// Follows along when you scroll, so that Rotate and Delete mean the page you're looking at.
+    /// Several selected pages stay as they are.
+    pub fn look_at(&mut self, page: PageId, cx: &mut Context<Self>) {
+        if self.selected.len() < 2 && self.selected.first() != Some(&page) {
+            self.select(vec![page], cx);
+            cx.emit(ProjectEvent::PageInView(page));
+        }
+    }
+
+    /// What a click on a page selects: just that page, everything up to it, or that page as well.
+    pub fn click(&mut self, page: PageId, keys: Modifiers, cx: &mut Context<Self>) {
+        if keys.shift
+            && let Some(from) = self.anchor.and_then(|a| self.position(a))
+            && let Some(to) = self.position(page)
+        {
+            let pages = &self.document().pages[from.min(to)..=from.max(to)];
+            self.selected = pages.iter().map(|p| p.id).collect();
+        } else if keys.platform {
+            match self.selected.iter().position(|p| *p == page) {
+                Some(n) => drop(self.selected.remove(n)),
+                None => self.selected.push(page),
+            }
+            self.anchor = Some(page);
+        } else {
+            self.select_and_show(vec![page], cx);
         }
         cx.notify();
     }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.select(self.document().pages.iter().map(|p| p.id).collect(), cx);
+    }
+
+    /// The first and last selected position.
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        let pages = self.document().pages.iter().enumerate();
+        let mut at = pages.filter(|(_, p)| self.selected.contains(&p.id)).map(|(i, _)| i);
+        let first = at.next()?;
+        Some((first, at.next_back().unwrap_or(first)))
+    }
+
+    // Changing pages
+
+    fn change(&mut self, f: impl FnOnce(&mut Document, &[PageId]), cx: &mut Context<Self>) {
+        if !self.selected.is_empty() {
+            let selected = &self.selected;
+            self.history.change(None, |d| f(d, selected));
+            cx.notify();
+        }
+    }
+
+    pub fn rotate(&mut self, quarter_turns: i8, cx: &mut Context<Self>) {
+        self.change(|d, pages| d.rotate(pages, quarter_turns), cx);
+    }
+
+    /// Removes the selected pages and selects the one that takes their place.
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some((at, _)) = self.selected_range() else { return };
+        self.change(|d, pages| d.remove(pages), cx);
+        let pages = &self.document().pages;
+        let next = pages.get(at).or(pages.last()).map(|p| p.id);
+        self.select_and_show(next.into_iter().collect(), cx);
+    }
+
+    /// Moves pages to just before position `before`.
+    pub fn move_to(&mut self, pages: &[PageId], before: usize, cx: &mut Context<Self>) {
+        let mut moved = self.document().clone();
+        moved.move_to(pages, before);
+        let order = |d: &Document| d.pages.iter().map(|p| p.id).collect::<Vec<_>>();
+        if order(&moved) != order(self.document()) {
+            self.history.change(None, |d| *d = moved);
+            cx.notify();
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.travel(History::undo, cx);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.travel(History::redo, cx);
+    }
+
+    /// Undoes or redoes, and selects the pages that came back or look different now.
+    fn travel(&mut self, step: fn(&mut History) -> bool, cx: &mut Context<Self>) {
+        let (before, at) = (self.document().clone(), self.selected_range());
+        if !step(&mut self.history) {
+            return;
+        }
+        let pages = &self.document().pages;
+        let is_same = |page: &Arc<Page>| before.pages.iter().any(|p| Arc::ptr_eq(p, page));
+        let mut selected: Vec<_> = pages.iter().filter(|p| !is_same(p)).map(|p| p.id).collect();
+        if selected.is_empty() {
+            selected = self.selected.iter().copied().filter(|p| self.position(*p).is_some()).collect();
+        }
+        if selected.is_empty() {
+            let at = at.map_or(0, |(first, _)| first);
+            selected.extend(pages.get(at).or(pages.last()).map(|p| p.id));
+        }
+        self.select_and_show(selected, cx);
+    }
+
+    // Files
+
+    pub fn is_saved(&self) -> bool {
+        self.history.is_saved() || self.document().pages.is_empty()
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The document as it is now, and what to give [`Self::saved`] once it's written.
+    pub fn to_save(&mut self) -> (Document, Checkpoint) {
+        let at = self.history.checkpoint();
+        (self.document().clone(), at)
+    }
+
+    pub fn saved(&mut self, at: Checkpoint, path: PathBuf, cx: &mut Context<Self>) {
+        self.history.mark_saved(at);
+        self.path = Some(path);
+        cx.notify();
+    }
+
+    fn first_source(&self) -> Option<&Arc<Source>> {
+        self.document().pages.first().map(|p| &p.source)
+    }
+
+    /// What the document is called.
+    pub fn name(&self) -> String {
+        match (&self.path, self.first_source()) {
+            (Some(path), _) => crate::dialogs::file_name(path),
+            (None, Some(source)) => source.name.clone(),
+            (None, None) => "PDF Rust".into(),
+        }
+    }
+
+    /// Where a new file goes unless you pick another place: next to the first one.
+    pub fn folder(&self) -> PathBuf {
+        let near = self.path.as_deref().or(self.first_source().and_then(|s| s.path.as_deref()));
+        let folder = near.and_then(Path::parent).filter(|f| f.is_dir()).map(Path::to_path_buf);
+        folder.or_else(|| std::env::home_dir().map(|h| h.join("Desktop"))).unwrap_or_default()
+    }
+
+    /// A name for the whole document that no file in that folder has yet.
+    pub fn suggested_name(&self) -> String {
+        let pages = &self.document().pages;
+        let several = pages.iter().any(|p| !Arc::ptr_eq(&p.source, &pages[0].source));
+        let what = if several { "merged" } else { "edited" };
+        let (mut stem, folder) = (self.stem(), self.folder());
+        loop {
+            stem = next_name(&stem, what);
+            let name = format!("{stem}.pdf");
+            if !folder.join(&name).exists() {
+                return name;
+            }
+        }
+    }
+
+    /// A name for the selected pages on their own.
+    pub fn suggested_name_for_selected(&self) -> String {
+        match (self.selected.len(), self.selected_range()) {
+            (1, Some((at, _))) => format!("{} (page {}).pdf", self.stem(), at + 1),
+            (n, _) => format!("{} ({n} pages).pdf", self.stem()),
+        }
+    }
+
+    /// The document's name without its ending.
+    fn stem(&self) -> String {
+        let name = self.name();
+        match name.char_indices().rev().nth(3) {
+            Some((at, _)) if name[at..].eq_ignore_ascii_case(".pdf") => name[..at].to_owned(),
+            _ => name,
+        }
+    }
+}
+
+/// "a" becomes "a (edited)", then "a (edited 2)", then "a (edited 3)".
+fn next_name(stem: &str, what: &str) -> String {
+    let counted = stem.strip_suffix(')').and_then(|s| s.rsplit_once(&format!(" ({what}")));
+    if let Some((base, count)) = counted {
+        let count = if count.is_empty() { Some(1) } else { count.trim().parse::<u32>().ok() };
+        if let Some(n) = count {
+            return format!("{base} ({what} {})", n + 1);
+        }
+    }
+    format!("{stem} ({what})")
 }

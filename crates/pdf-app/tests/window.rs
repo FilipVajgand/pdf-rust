@@ -51,8 +51,8 @@ fn a_later_drop_lands_at_the_end_or_between_two_pages() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 2)), file("b.pdf", &simple("B", 2))]);
     s.drop_files(&[file("c.pdf", &simple("C", 1))], point(px(700.), px(400.)));
     assert_eq!(s.order(), "a1 a2 b1 b2 c1");
-    let below_first = s.thumbnail(0).bottom_left() + point(px(20.), px(2.));
-    s.drop_files(&[file("d.pdf", &simple("D", 2))], below_first);
+    let first = s.thumbnail(0);
+    s.drop_files(&[file("d.pdf", &simple("D", 2))], first.center() + point(first.size.width / 2., px(0.)));
     assert_eq!(s.order(), "a1 d1 d2 a2 b1 b2 c1");
 }
 
@@ -92,7 +92,12 @@ fn a_page_stays_visible_while_a_sharper_picture_is_drawn() {
     let mut s = Screen::new(&[file("a.pdf", &colored(&["1 0 0"]))]);
     let at = s.page(0).center();
     // One step of zooming, and a picture taken before anything had time to finish.
-    let zoom = ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(40.))), modifiers: CMD, ..Default::default() };
+    let zoom = ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+        modifiers: CMD,
+        ..Default::default()
+    };
     s.cx.update_window(s.window, |_, window, cx| window.dispatch_event(zoom.to_platform_input(), cx)).unwrap();
     let shot = s.cx.capture_screenshot(s.window).unwrap();
     assert_eq!(color(&shot, at), RED);
@@ -111,4 +116,31 @@ fn file_names_stay_visible_above_a_long_list() {
     let mut short = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     let mut long = Screen::new(&[file("a.pdf", &simple("A", 9))]);
     assert_eq!(short.thumbnail(0).origin, long.thumbnail(0).origin);
+}
+
+#[test]
+fn a_page_that_takes_too_long_says_so() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    let (page, workspace) = (s.page_id(0), s.workspace.clone());
+    // This is what the app does when the time is up.
+    s.cx.update(|cx| {
+        workspace.read(cx).project.clone().update(cx, |p, cx| {
+            p.rasters.give_up(page);
+            cx.notify();
+        })
+    });
+    let (shot, page) = (s.shot("cannot-draw"), s.page(0));
+    let around = (-60..60).flat_map(|x| (40..60).map(move |y| (x, y)));
+    let dark = around.filter(|(x, y)| {
+        let at = point(page.center().x + px(*x as f32), page.top() + px(*y as f32));
+        color(&shot, at)[0] < 100
+    });
+    assert!(dark.count() > 20, "there is text on the page");
+}
+
+#[test]
+fn the_main_button_has_the_accent_color() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    let [r, g, b] = color(&s.shot("accent"), point(px(1024.), px(17.)));
+    assert!(b > 180 && r < 90 && g < 160, "{:?}", [r, g, b]);
 }

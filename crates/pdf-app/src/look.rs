@@ -4,7 +4,7 @@ use gpui::{App, Hsla, Pixels, Window, px, rgb};
 use gpui_component::Theme;
 
 pub const TOOLBAR: Pixels = px(52.);
-pub const SIDEBAR: Pixels = px(188.);
+pub const SIDEBAR: Pixels = px(219.);
 
 pub struct Look {
     /// Behind the pages.
@@ -37,10 +37,15 @@ pub fn apply(window: &mut Window, cx: &mut App) {
     let look = Look::of(cx);
     Theme::update(cx, |theme| {
         theme.font_size = px(14.);
+        let (hover, active, on_accent) = (look.accent.opacity(0.9), look.accent.opacity(0.8), rgb(0xFFFFFF).into());
         theme.colors.primary = look.accent;
-        theme.colors.primary_hover = look.accent.opacity(0.9);
-        theme.colors.primary_active = look.accent.opacity(0.8);
-        theme.colors.primary_foreground = rgb(0xFFFFFF).into();
+        theme.colors.primary_hover = hover;
+        theme.colors.primary_active = active;
+        theme.colors.primary_foreground = on_accent;
+        theme.colors.button_primary = look.accent;
+        theme.colors.button_primary_hover = hover;
+        theme.colors.button_primary_active = active;
+        theme.colors.button_primary_foreground = on_accent;
         theme.colors.ring = look.accent;
         theme.colors.background = look.bar;
         theme.colors.foreground = look.text;

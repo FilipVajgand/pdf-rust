@@ -7,7 +7,7 @@ mod objects;
 mod save;
 mod source;
 
-pub use document::{Document, History, Page, PageId};
+pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
 pub use hayro::vello_cpu::kurbo;
