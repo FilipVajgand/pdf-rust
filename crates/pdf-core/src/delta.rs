@@ -13,7 +13,7 @@ use crate::{
     FaceId, Page, PageFonts, PageText, Source, StreamKind, TextBox,
     draw::guarded,
     fonts::embed::Embedded,
-    objects::{NewObjects, get_array},
+    objects::{NewObjects, get_array, resolve},
 };
 use hayro::vello_cpu::kurbo::{Affine, Point};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
@@ -151,7 +151,7 @@ impl Changes<'_> {
                     return Some(Delta { page: self.page, objects });
                 }
                 StreamKind::Form { parent, op, id } => {
-                    let form = self.form(id, changed.names, content, None)?;
+                    let form = self.form(index, id, changed.names, content, None)?;
                     let parent = self.changed(parent);
                     let mut draw = vec![];
                     write(&mut draw, "Do", vec![Object::Name(parent.names.add(doc, b"XObject", form))]);
@@ -159,7 +159,7 @@ impl Changes<'_> {
                 }
                 StreamKind::Annotation { index: note, id } => {
                     let place = t.streams[index].start.ctm;
-                    let form = self.form(id, changed.names, content, Some(place))?;
+                    let form = self.form(index, id, changed.names, content, Some(place))?;
                     let page = self.changed(0);
                     let mut draw = b"q\n".to_vec();
                     write(&mut draw, "Do", vec![Object::Name(page.names.add(doc, b"XObject", form))]);
@@ -171,14 +171,39 @@ impl Changes<'_> {
         None
     }
 
+    /// The layer that all of a drawing or note is in.
+    fn layer(&self, stream: usize) -> Option<Object> {
+        let doc = &self.source.doc;
+        let (id, note) = match self.t.streams[stream].kind {
+            StreamKind::Page => return None,
+            StreamKind::Form { id, .. } => (id, None),
+            StreamKind::Annotation { index, id } => {
+                let notes = get_array(doc, doc.get_dictionary(self.page).ok()?, b"Annots").iter();
+                (id, notes.filter_map(|note| resolve(doc, note).as_dict().ok()).nth(index))
+            }
+        };
+        let own = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
+        [Some(own), note].into_iter().flatten().find_map(|dict| dict.get(b"OC").ok()).cloned()
+    }
+
     /// Adds a changed copy of a drawing.
-    fn form(&mut self, id: ObjectId, names: Names, content: Vec<u8>, place: Option<Affine>) -> Option<ObjectId> {
+    fn form(
+        &mut self,
+        stream: usize,
+        id: ObjectId,
+        names: Names,
+        content: Vec<u8>,
+        place: Option<Affine>,
+    ) -> Option<ObjectId> {
         let mut dict = self.source.doc.get_object(id).ok()?.as_stream().ok()?.dict.clone();
         for old in [&b"Filter"[..], b"DecodeParms", b"DL", b"F", b"FFilter", b"FDecodeParms", b"PieceInfo"] {
             dict.remove(old);
         }
         dict.set("Subtype", "Form");
         dict.set("Resources", names.dict);
+        if let Some(layer) = self.layer(stream) {
+            dict.set("OC", layer);
+        }
         if let Some(place) = place {
             dict.set("Matrix", matrix(place));
         }

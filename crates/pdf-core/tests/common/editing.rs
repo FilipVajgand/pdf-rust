@@ -38,8 +38,14 @@ impl Open {
     }
 
     pub fn put(&self, b: &TextBox) -> Document {
+        self.put_all(&[b])
+    }
+
+    pub fn put_all(&self, boxes: &[&TextBox]) -> Document {
         let mut d = self.d.clone();
-        d.set_edit(self.ids[0], None, Some(Edit::Text(b.clone())));
+        for &b in boxes {
+            d.set_edit(self.ids[0], None, Some(Edit::Text(b.clone())));
+        }
         d
     }
 }
@@ -127,39 +133,49 @@ pub fn same_outside(before: &Bitmap, after: &Bitmap, page: &pdf_core::Page, area
 /// Everything a changed box must do: its letters are where they belong, all others are where they
 /// were, and the picture is the same outside of the old and new box, on screen and in the file.
 pub fn check(o: &Open, before: &TextBox, b: &TextBox) -> Result<Arc<Source>, String> {
-    let d = o.put(b);
+    check_all(o, &[(before, b)])
+}
+
+/// The same for several boxes of one page, each as it was and as it is now.
+pub fn check_all(o: &Open, changed: &[(&TextBox, &TextBox)]) -> Result<Arc<Source>, String> {
+    let boxes: Vec<&TextBox> = changed.iter().map(|c| c.1).collect();
+    let d = o.put_all(&boxes);
     let bytes = to_bytes(&d).map_err(|e| e.to_string())?;
     let saved = Source::from_bytes("saved.pdf", bytes, None).map_err(|e| e.to_string())?;
     let t = o.f.text();
-    let from = b.from.as_ref().unwrap();
+    let origins: Vec<_> = boxes.iter().map(|b| b.from.as_ref().unwrap()).collect();
     let mine: std::collections::HashSet<usize> =
-        from.letters.iter().copied().chain(from.copies.iter().map(|c| c.1)).collect();
+        origins.iter().flat_map(|from| from.letters.iter().copied().chain(from.copies.iter().map(|c| c.1))).collect();
     let others = t.letters.iter().enumerate().filter(|(i, l)| !mine.contains(i) && l.visible);
     let mut wanted: Vec<Seen> =
         others.filter(|(_, l)| !l.text.trim().is_empty()).map(|(_, l)| (l.text.clone(), l.origin())).collect();
-    wanted.extend(expected(b, &o.f));
+    wanted.extend(boxes.iter().flat_map(|b| expected(b, &o.f)));
     // Text can also be pushed off the page.
     let page = t.area.inset(-0.01);
     wanted.retain(|w| page.contains(w.1));
     let copies = saved.page_text(0);
-    if copies.letters.iter().any(|l| l.text.is_empty()) || !from.copies.is_empty() {
+    if copies.letters.iter().any(|l| l.text.is_empty()) || origins.iter().any(|from| !from.copies.is_empty()) {
         // Letters nobody can read, or drawn twice, are only checked in the picture.
     } else {
         let mut found = seen(&copies);
         found.retain(|f| page.contains(f.1));
         // Where a marked box was moved onto other text, its marker is above that.
-        let marker = |s: &pdf_core::Shape| s.kind == ShapeKind::Fill && s.bounds().height() > 0.5 * b.usual_size;
-        let areas: Vec<Rect> = copies.shapes.iter().filter(|s| marker(s)).map(|s| s.bounds()).collect();
-        if b.frame != from.frame && from.marks.iter().any(|m| m.kind == MarkKind::Area) {
+        let is_moved = |b: &&&TextBox| {
+            b.from.as_ref().is_some_and(|f| b.frame != f.frame && f.marks.iter().any(|m| m.kind == MarkKind::Area))
+        };
+        if let Some(least) = boxes.iter().filter(is_moved).map(|b| 0.5 * b.usual_size).reduce(f64::min) {
+            let marker = |s: &&pdf_core::Shape| s.kind == ShapeKind::Fill && s.bounds().height() > least;
+            let areas: Vec<Rect> = copies.shapes.iter().filter(marker).map(|s| s.bounds()).collect();
             wanted
                 .retain(|w| found.iter().any(|f| (f.1 - w.1).hypot() < 0.02) || !areas.iter().any(|a| a.contains(w.1)));
         }
         compare(found, wanted)?;
     }
-    check_marks(o, b, &copies)?;
+    boxes.iter().try_for_each(|b| check_marks(o, b, &copies))?;
     let picture = |d: &Document| draw(&d.pages[0], SCALE as f32, None).map_err(|e| e.to_string());
     let (old, new) = (picture(&o.d)?, picture(&d)?);
-    same_outside(&old, &new, &d.pages[0], &[area(before, &o.f), area(b, &o.f)])?;
+    let areas: Vec<Rect> = changed.iter().flat_map(|(before, b)| [area(before, &o.f), area(b, &o.f)]).collect();
+    same_outside(&old, &new, &d.pages[0], &areas)?;
     let mut reopened = Document::default();
     reopened.insert(0, &saved);
     if picture(&reopened)?.bgra != new.bgra {

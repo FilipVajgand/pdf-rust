@@ -212,13 +212,16 @@ impl Changes<'_> {
             };
             let (outside, inside) = (t.streams[parent].start.ctm, t.streams[at].start.ctm);
             let room = inside.inverse().transform_rect_bbox(area.inflate(0.1, 0.1));
-            let dict = dictionary! {
+            let mut dict = dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Form",
                 "BBox" => [room.x0, room.y0, room.x1, room.y1].map(number).to_vec(),
                 "Matrix" => matrix(outside.inverse() * inside),
                 "Resources" => names.dict,
             };
+            if let Some(layer) = self.layer(at) {
+                dict.set("OC", layer);
+            }
             let form = self.new.add(Stream::new(dict, out));
             names = self.names_on_top(parent);
             let mut draw = vec![];

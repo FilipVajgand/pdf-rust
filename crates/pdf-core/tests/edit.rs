@@ -432,19 +432,42 @@ fn sections_inside_text_stay_whole() {
     assert!(open.is_empty());
 }
 
-#[test]
-fn text_stays_in_its_layer() {
-    let content = "/OC /Notes BDC q 48 90 72 20 re W n BT /F1 12 Tf 50 95 Td (1 December) Tj ET Q EMC";
+/// Text in a layer: marked as such on the page, in a drawing that's in the layer, or in a note that is. There's
+/// no room for more text in any of them.
+fn layered(way: &str) -> Vec<u8> {
+    let text = "q 48 90 72 20 re W n BT /F1 12 Tf 50 95 Td (1 December) Tj ET Q";
+    let content = match way {
+        "page" => format!("/OC /Notes BDC {text} EMC"),
+        "drawing" => "/Card Do".to_owned(),
+        _ => String::new(),
+    };
     let mut layer = None;
-    let builder = PdfBuilder::new().page_with(400.0, 200.0, content, |doc, page| {
+    let builder = PdfBuilder::new().page_with(400.0, 200.0, &content, |doc, page| {
         let id = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Notes") });
         layer = Some(id);
+        let fonts = dictionary! { "F1" => helvetica() };
+        let bounds: Vec<Object> = vec![48.into(), 90.into(), 120.into(), 110.into()];
+        let mut card = dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => bounds.clone(),
+            "Resources" => dictionary! { "Font" => fonts.clone() },
+        };
+        if way == "drawing" {
+            card.set("OC", id);
+        }
+        let card = doc.add_object(Stream::new(card, text.as_bytes().to_vec()));
         page.set(
             "Resources",
             dictionary! {
-                "Font" => dictionary! { "F1" => helvetica() }, "Properties" => dictionary! { "Notes" => id },
+                "Font" => fonts, "Properties" => dictionary! { "Notes" => id }, "XObject" => dictionary! { "Card" => card },
             },
         );
+        if way == "note" {
+            let note = dictionary! {
+                "Type" => "Annot", "Subtype" => "FreeText", "F" => 4, "Rect" => bounds, "OC" => id,
+                "AP" => dictionary! { "N" => card },
+            };
+            page.set("Annots", vec![note.into()]);
+        }
     });
     let root = builder.root;
     let (mut doc, _) = builder.finish();
@@ -452,14 +475,12 @@ fn text_stays_in_its_layer() {
     let states = dictionary! { "Order" => vec![layer.clone()], "ON" => vec![layer.clone()] };
     let layers = dictionary! { "OCGs" => vec![layer], "D" => states };
     doc.get_dictionary_mut(root).unwrap().set("OCProperties", layers);
-    let o = open(common::bytes(doc));
-    let before = o.boxed("1 Dec");
-    let mut b = before.clone();
-    change(&o.f, &mut b, "1 December", "12 December 2026");
-    check(&o, &before, &b).unwrap();
+    common::bytes(doc)
+}
 
-    // Switch the layer off: all of the text is gone.
-    let mut saved = lopdf::Document::load_mem(&to_bytes(&o.put(&b)).unwrap()).unwrap();
+/// Whether nothing is left of a page when its layer is switched off.
+fn is_empty_without_layer(d: &Document) -> bool {
+    let mut saved = lopdf::Document::load_mem(&to_bytes(d).unwrap()).unwrap();
     let mut switched = 0;
     for object in saved.objects.values_mut() {
         let Ok(root) = object.as_dict_mut() else { continue };
@@ -470,7 +491,23 @@ fn text_stays_in_its_layer() {
     }
     assert_eq!(switched, 1);
     let d = common::open(common::bytes(saved));
-    assert!(draw(&d.pages[0], 1.0, None).unwrap().bgra.iter().all(|&b| b == 255));
+    draw(&d.pages[0], 1.0, None).unwrap().bgra.iter().all(|&b| b == 255)
+}
+
+#[test]
+fn text_stays_in_its_layer() {
+    for way in ["page", "drawing", "note"] {
+        let o = open(layered(way));
+        // The drawing engine shows notes whatever their own layer is.
+        assert!(way == "note" || is_empty_without_layer(&o.d), "{way}: it's in the layer to begin with");
+        let before = o.boxed("1 Dec");
+        for new in ["2 December", "12 December 2026"] {
+            let mut b = before.clone();
+            change(&o.f, &mut b, "1 December", new);
+            check(&o, &before, &b).unwrap_or_else(|e| panic!("{way}, {new}: {e}"));
+            assert!(is_empty_without_layer(&o.put(&b)), "{way}, {new}");
+        }
+    }
 }
 
 /// A page that uses a drawing twice, and that drawing uses another one.
@@ -756,23 +793,29 @@ fn real_files_only_change_where_edited() {
             let mut d = Document::default();
             let ids = d.insert(0, &source);
             let o = Open { d: d.only(&[ids[index]]), ids: vec![ids[index]], f: PageFonts::new(&source, index) };
-            let blocks = o.f.text().blocks();
+            let mut blocks = o.f.text().blocks();
             if blocks.is_empty() || o.f.text().letters.len() > 20_000 {
                 continue;
             }
-            let before = TextBox::from_block(o.f.text(), &blocks[dice.roll(blocks.len())]);
-            let mut b = before.clone();
-            for _ in 0..1 + dice.roll(3) {
-                let start = dice.roll(b.chars.len() + 1);
-                let end = (start + dice.roll(4)).min(b.chars.len());
-                o.f.type_in(&mut b, start..end, dice.pick(&texts), None);
+            let mut changed = vec![];
+            for _ in 0..(1 + dice.roll(3)).min(blocks.len()) {
+                let before = TextBox::from_block(o.f.text(), &blocks.swap_remove(dice.roll(blocks.len())));
+                let mut b = before.clone();
+                for _ in 0..1 + dice.roll(3) {
+                    let start = dice.roll(b.chars.len() + 1);
+                    let end = (start + dice.roll(4)).min(b.chars.len());
+                    o.f.type_in(&mut b, start..end, dice.pick(&texts), None);
+                }
+                if dice.roll(4) == 0 {
+                    let by = Vec2::new(dice.roll(50) as f64 - 25.0, dice.roll(50) as f64 - 25.0);
+                    b.frame = Affine::translate(by) * b.frame;
+                }
+                changed.push((before, b));
             }
-            if dice.roll(4) == 0 {
-                b.frame =
-                    Affine::translate(Vec2::new(dice.roll(50) as f64 - 25.0, dice.roll(50) as f64 - 25.0)) * b.frame;
-            }
-            check(&o, &before, &b)
-                .map_err(|e| format!("page {}, {:?} -> {:?}: {e}", index + 1, before.text(), b.text()))?;
+            check_all(&o, &changed.iter().map(|(before, b)| (before, b)).collect::<Vec<_>>()).map_err(|e| {
+                let texts: Vec<_> = changed.iter().map(|(before, b)| (before.text(), b.text())).collect();
+                format!("page {}, {texts:?}: {e}", index + 1)
+            })?;
         }
         Ok(())
     });
