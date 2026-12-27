@@ -5,7 +5,7 @@ use super::{
     text::{BoxAt, Boxes},
 };
 use crate::{
-    actions::{DeleteBoxes, JoinBoxes, ReleaseBoxes, SplitBox},
+    actions::{AddTextHere, DeleteBoxes, JoinBoxes, SplitBox},
     editor::Notice,
 };
 use gpui::*;
@@ -69,9 +69,10 @@ impl PageView {
         cx.notify();
     }
 
-    pub(super) fn release_boxes(&mut self, _: &ReleaseBoxes, _: &mut Window, cx: &mut Context<Self>) {
+    /// Escape: no box is chosen any more, and the tool is put away.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
         self.chosen = None;
-        cx.notify();
+        self.put_tool_away(cx);
     }
 
     pub(super) fn delete_boxes(&mut self, _: &DeleteBoxes, _: &mut Window, cx: &mut Context<Self>) {
@@ -114,6 +115,8 @@ impl PageView {
 
     /// A right click. What the menu is about gets selected first.
     pub(super) fn right_clicked(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_tool_away(cx);
+        self.asked_at = self.page_at(at, cx);
         self.find_boxes_at(at, cx);
         let chosen = self.chosen_boxes(cx);
         if chosen.len() > 1 && self.box_at(at, cx).is_some_and(|b| chosen.contains(&b)) {
@@ -139,12 +142,12 @@ impl PageView {
                 .menu_with_enable("Split into lines", Box::new(SplitBox), lines > 1)
                 .menu_with_enable("Join boxes (Shift-click the others first)", Box::new(JoinBoxes), false);
         }
+        let menu = menu.action_context(self.focus.clone());
         let count = self.chosen_boxes(cx).len();
         if count == 0 {
-            return menu;
+            return if self.asked_at.is_some() { menu.menu("Add text", Box::new(AddTextHere)) } else { menu };
         }
-        menu.action_context(self.focus.clone())
-            .menu_with_enable("Join boxes", Box::new(JoinBoxes), count > 1)
+        menu.menu_with_enable("Join boxes", Box::new(JoinBoxes), count > 1)
             .separator()
             .menu("Delete", Box::new(DeleteBoxes))
     }

@@ -1,6 +1,6 @@
 //! Text boxes on the pages: pointing at them, clicking into them, and keeping the caret in sight.
 
-use super::{PageView, Spot};
+use super::{PageView, Spot, Tool};
 use crate::{
     TextEditor,
     editor::{EditorEvent, Notice, ROOM},
@@ -9,8 +9,8 @@ use crate::{
 };
 use gpui::*;
 use pdf_core::{
-    Color, Edit, FontUse, Page, PageBox, PageFonts, PageId, Style, TextBox, installed,
-    kurbo::{self, Affine, Rect},
+    Edit, Page, PageBox, PageFonts, PageId, TextBox,
+    kurbo::{Affine, Rect},
     layout,
 };
 use std::sync::Arc;
@@ -78,40 +78,16 @@ impl PageView {
         cx.notify();
     }
 
-    /// Puts a new text box on a page. The caret is where `at` is.
-    pub fn add_text(&mut self, page: PageId, at: kurbo::Point, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.project.read(cx).page(page).cloned() else { return };
-        let mac = installed();
-        let Some(font) = mac.in_family("Arial", false, false).or(mac.in_family("Helvetica", false, false)) else {
-            return;
-        };
-        let style = Style {
-            font: FontUse::Installed(font),
-            size: 12.,
-            stretch: 1.,
-            slant: 0.,
-            rise: 0.,
-            spacing: 0.,
-            color: Color::Rgb([0; 3]),
-            copies: vec![],
-            marks: vec![],
-        };
-        // Upright for whoever looks at the page, also when it's turned.
-        let [a, b, c, d, ..] = page.to_view().inverse().as_coeffs();
-        let frame = Affine::translate(at.to_vec2()) * Affine::new([a, b, c, d, 0., 0.]);
-        let mut text = TextBox::new(frame, style, None);
-        let arranged = layout(&text, &PageFonts::new(&page.source, page.index));
-        text.frame *= Affine::translate(-arranged.caret(&text, 0.into()).center().to_vec2());
-        self.finish(window, cx);
-        self.edit(&page, None, text, window, cx);
-    }
-
     // Where things are
+
+    /// From points from a page's top left to the window.
+    pub(super) fn from_view(&self, spot: &Spot, cx: &App) -> Affine {
+        Affine::translate(to_kurbo(spot.area.origin).to_vec2()) * Affine::scale(self.zoom(cx) as f64)
+    }
 
     /// From a page to the window.
     pub(super) fn to_window(&self, spot: &Spot, cx: &App) -> Affine {
-        let corner = to_kurbo(spot.area.origin).to_vec2();
-        Affine::translate(corner) * Affine::scale(self.zoom(cx) as f64) * spot.page.to_view()
+        self.from_view(spot, cx) * spot.page.to_view()
     }
 
     /// Tells the editor where its page is.
@@ -241,6 +217,10 @@ impl PageView {
 
     /// The box below the pointer, and what the pointer looks like there.
     pub(super) fn look_under(&self, at: Point<Pixels>, cx: &App) -> (Option<BoxAt>, Option<CursorStyle>) {
+        if self.tool == Tool::AddText {
+            let is_on_page = self.stretch.is_some() || self.spot_at(at, cx).is_some();
+            return (None, is_on_page.then_some(CursorStyle::Crosshair));
+        }
         if let Some(cursor) = self.editor.as_ref().and_then(|e| e.read(cx).cursor(at)) {
             return (None, Some(cursor));
         }
@@ -258,23 +238,31 @@ impl PageView {
 
     // The mouse
 
+    /// What the pointer looks like over the pages, if it isn't an arrow.
+    pub fn cursor(&self) -> Option<CursorStyle> {
+        self.cursor
+    }
+
     pub(super) fn is_dragging(&self, cx: &App) -> bool {
-        self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
+        self.stretch.is_some() || self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
     }
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = event.position;
         let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
-        if event.modifiers.shift && !is_in_editor && self.choose(at, window, cx) {
+        if self.tool == Tool::AddText {
+            self.start_box(at, window, cx);
+        } else if event.modifiers.shift && !is_in_editor && self.choose(at, window, cx) {
             return;
-        }
-        self.start_editing(at, window, cx);
-        if let Some(editor) = self.editor.clone() {
-            window.focus(&editor.read(cx).focus.clone(), cx);
-            editor.update(cx, |e, cx| e.press(event, cx));
         } else {
-            window.focus(&self.focus, cx);
-            self.explain(at, cx);
+            self.start_editing(at, window, cx);
+            if let Some(editor) = self.editor.clone() {
+                window.focus(&editor.read(cx).focus.clone(), cx);
+                editor.update(cx, |e, cx| e.press(event, cx));
+            } else {
+                window.focus(&self.focus, cx);
+                self.explain(at, cx);
+            }
         }
         if let Some((page, _)) = self.page_at(at, cx) {
             self.project.update(cx, |p, cx| p.look_at(page, cx));
@@ -295,8 +283,19 @@ impl PageView {
         }
     }
 
-    pub(super) fn pointed(&mut self, event: &MouseMoveEvent, is_over: bool, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.clone()
+    pub(super) fn pointed(
+        &mut self,
+        event: &MouseMoveEvent,
+        is_over: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stretch.is_some() {
+            match event.pressed_button {
+                Some(MouseButton::Left) => self.stretch_to(event.position, cx),
+                _ => self.finish_stretch(window, cx),
+            }
+        } else if let Some(editor) = self.editor.clone()
             && editor.read(cx).is_dragging()
         {
             editor.update(cx, |e, cx| match event.pressed_button {
@@ -309,8 +308,11 @@ impl PageView {
         }
     }
 
-    pub(super) fn released(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.clone().filter(|e| e.read(cx).is_dragging()) {
+    pub(super) fn released(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stretch.is_some() {
+            self.stretch_to(at, cx);
+            self.finish_stretch(window, cx);
+        } else if let Some(editor) = self.editor.clone().filter(|e| e.read(cx).is_dragging()) {
             editor.update(cx, |e, cx| e.release(cx));
         }
     }
@@ -369,13 +371,13 @@ pub fn pointer(view: Entity<PageView>) -> impl IntoElement {
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase.capture() {
                     let is_over = hitbox.is_hovered(window);
-                    view.update(cx, |view, cx| view.pointed(event, is_over, cx));
+                    view.update(cx, |view, cx| view.pointed(event, is_over, window, cx));
                 }
             }
         });
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.capture() && event.button == MouseButton::Left {
-                view.update(cx, |view, cx| view.released(cx));
+                view.update(cx, |view, cx| view.released(event.position, window, cx));
             }
         });
     };

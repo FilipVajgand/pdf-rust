@@ -780,3 +780,14 @@ fn real_files_only_change_where_edited() {
         Ok(())
     });
 }
+
+#[test]
+fn a_new_box_without_letters_changes_nothing() {
+    let content = "BT /F1 12 Tf 50 100 Td (Hello) Tj ET";
+    let o = open(PdfBuilder::new().font("F1", "Helvetica").page(300.0, 200.0, content).build());
+    for text in ["", " ", "  \n "] {
+        let d = o.put(&new_box(&o.f, 50.0, 150.0, text));
+        assert!(d.pages[0].delta().unwrap().is_none(), "{text:?}");
+        assert_eq!(d.pages[0].boxes().len(), 1);
+    }
+}

@@ -4,6 +4,7 @@ mod actions;
 mod dialogs;
 mod editor;
 mod format_bar;
+mod kept;
 mod look;
 mod mac;
 mod page_view;
@@ -16,7 +17,8 @@ mod workspace;
 pub use actions::*;
 pub use dialogs::AskWhere;
 pub use editor::{Notice, TextEditor};
-pub use page_view::PageView;
+pub use kept::keep_in;
+pub use page_view::{PageView, Tool};
 pub use project::Project;
 pub use sidebar::Sidebar;
 pub use workspace::Workspace;
@@ -38,7 +40,9 @@ gpui_kit_assets::icon_assets!(
         TextAlignEnd,
         TextAlignJustify,
         TextAlignStart,
-        Trash
+        TextCursor,
+        Trash,
+        Type
     ]
 );
 
@@ -118,6 +122,9 @@ pub fn run() {
     });
     app.run(move |cx| {
         init(cx);
+        if let Some(home) = std::env::home_dir() {
+            keep_in(home.join("Library/Application Support/PDF Rust"), cx);
+        }
         actions::set_menus(cx);
         mac::before_quitting(workspace::quit, cx);
         let paths = |urls: Vec<String>| -> Vec<PathBuf> {

@@ -323,14 +323,14 @@ fn right_click_on_another_box() {
 }
 
 #[test]
-fn right_click_beside_text() {
+fn right_click_beside_text_ends_editing() {
     let mut s = Screen::new(&[page(&lines(50., 200., &["Boarding"]))]);
     let word = s.find(0, "Boarding").center();
     s.click(word);
     let beside = s.pages().bottom_right() - point(px(200.), px(200.));
     s.right_click(beside);
     s.wait(0.5);
-    s.keys("down enter");
+    s.keys("escape");
     assert!(!s.is_editing());
     assert_eq!(s.lines(0), ["Boarding"]);
 }

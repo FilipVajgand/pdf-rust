@@ -149,6 +149,17 @@ fn the_file_name_keeps_clear_of_the_window_buttons() {
 }
 
 #[test]
+fn the_tools_stay_where_they_are() {
+    let mut s = Screen::new(&[file("Tickets from Paris to Lisbon.pdf", &simple("A", 2))]);
+    // Without the zoom on the right, which changes when a page is turned.
+    let tools = |shot: &image::RgbaImage| image::imageops::crop_imm(shot, 590, 0, 700, 102).to_image();
+    let before = tools(&s.shot("name"));
+    s.keys("cmd-r");
+    assert!(!s.project(|p, _| p.is_saved()));
+    assert!(tools(&s.shot("name-edited")) == before, "saying that it's edited moves them");
+}
+
+#[test]
 fn the_main_button_has_the_accent_color() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     let [r, g, b] = color(&s.shot("accent"), point(px(1024.), px(17.)));

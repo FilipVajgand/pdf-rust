@@ -2,6 +2,7 @@
 
 use crate::{
     Project, actions,
+    kept::{self, TextLook},
     look::Look,
     shapes::{is_sideways, paint_area, paint_dot, paint_frame, scale_of, text_cursor, to_bounds, to_gpui, to_kurbo},
 };
@@ -229,6 +230,10 @@ impl TextEditor {
         let result = f(&mut self.text, &self.fonts);
         if self.text != before {
             self.arrange();
+            // A new box becomes part of the document once there's something in it.
+            if self.slot.is_none() && self.text.from.is_none() && self.text.chars.is_empty() {
+                return result;
+            }
             let known = self.step.filter(|(last, _)| *last == kind && kind != Kind::Once);
             let (page, slot, edit) = (self.page, self.slot, Edit::Text(self.text.clone()));
             let (step, slot, now) = self.project.update(cx, |p, cx| {
@@ -438,9 +443,26 @@ impl TextEditor {
         f: impl FnOnce(&mut TextBox, &PageFonts, Range<usize>) -> Vec<Swap>,
     ) {
         let range = self.target();
+        let is_all_new = self.text.from.is_none() && range.len() == self.text.chars.len();
         let swaps = self.change(Kind::Once, cx, |b, fonts| f(b, fonts, range));
+        if is_all_new {
+            self.keep_look(cx);
+        }
         self.tell(swaps, cx);
         cx.notify();
+    }
+
+    /// The next new text starts out like this one.
+    fn keep_look(&self, cx: &mut App) {
+        let (now, last) = (self.shown(), kept::new_text(cx));
+        let look = TextLook {
+            family: now.family.unwrap_or(last.family),
+            size: now.size.unwrap_or(last.size),
+            color: now.color.unwrap_or(last.color),
+            bold: now.bold,
+            italic: now.italic,
+        };
+        kept::keep_new_text(look, cx);
     }
 
     pub fn toggle_bold(&mut self, cx: &mut Context<Self>) {
@@ -922,11 +944,11 @@ fn moving(d: Div, cx: &mut Context<TextEditor>) -> Div {
         }))
         .on_action(cx.listener(|e: &mut E, _: &input::SelectAll, _, cx| e.select_all(cx)))
         .on_action(cx.listener(|e: &mut E, _: &actions::SelectAll, _, cx| e.select_all(cx)))
-        .on_action(cx.listener(
-            |e: &mut E, _: &input::Escape, _, cx| {
-                if e.is_box_selected { cx.emit(EditorEvent::Close) } else { e.select_box(cx) }
-            },
-        ))
+        .on_action(cx.listener(|e: &mut E, _: &input::Escape, _, cx| {
+            // In an empty box, there's nothing to select.
+            let is_done = e.is_box_selected || e.text.chars.is_empty();
+            if is_done { cx.emit(EditorEvent::Close) } else { e.select_box(cx) }
+        }))
 }
 
 /// Deleting, the clipboard, undo and the look.

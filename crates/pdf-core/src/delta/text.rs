@@ -32,6 +32,9 @@ struct Piece {
 
 impl Changes<'_> {
     pub fn text(&mut self, b: &TextBox) {
+        if b.from.is_none() && !b.has_text() {
+            return;
+        }
         let lines = layout(b, self.fonts).lines;
         let mut kept = HashSet::new();
         for (i, at) in lines.iter().flat_map(|l| l.chars.clone().zip(&l.at)) {

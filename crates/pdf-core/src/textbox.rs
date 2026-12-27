@@ -334,6 +334,11 @@ impl TextBox {
         spaces.get(spaces.len() / 2).map(|s| s.1)
     }
 
+    /// Whether there's more in it than spaces.
+    pub fn has_text(&self) -> bool {
+        self.chars.iter().any(|c| !c.text.trim().is_empty())
+    }
+
     /// What it says. Hyphens that only split a word at the end of a line are left out.
     pub fn text(&self) -> String {
         self.text_of(0..self.chars.len())

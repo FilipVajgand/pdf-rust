@@ -1,7 +1,10 @@
 //! The pages in the middle of the window, one below the other.
 
+mod add;
 mod choose;
 mod text;
+
+pub use add::Tool;
 
 use crate::{
     Project, TextEditor,
@@ -49,8 +52,13 @@ pub struct PageView {
     /// The box below the pointer, and what the pointer looks like.
     hover: Option<text::BoxAt>,
     cursor: Option<CursorStyle>,
+    /// What the mouse does, and the new text box that's being dragged out.
+    tool: Tool,
+    stretch: Option<add::Stretch>,
     /// Boxes that were chosen with Shift.
     chosen: Option<choose::Chosen>,
+    /// Where the last right click was.
+    asked_at: Option<(PageId, kurbo::Point)>,
     /// Pages of which you know why some text can't be changed.
     explained: HashSet<(PageId, bool)>,
 }
@@ -73,7 +81,7 @@ struct Scene {
     pages: Vec<Drawn>,
     /// The outline of the box below the pointer, and the way to the window.
     hover: Option<(kurbo::Rect, Affine)>,
-    /// The same for each box that's chosen.
+    /// The same for boxes that are chosen, and for a new one that's being dragged out.
     chosen: Vec<(kurbo::Rect, Affine)>,
     hitbox: Hitbox,
 }
@@ -99,7 +107,10 @@ impl PageView {
             boxes: HashMap::new(),
             hover: None,
             cursor: None,
+            tool: Tool::default(),
+            stretch: None,
             chosen: None,
+            asked_at: None,
             explained: HashSet::new(),
         }
     }
@@ -280,7 +291,8 @@ impl PageView {
             drawn.collect()
         });
         let hover = self.hover.and_then(|hover| self.outline_of(hover, cx));
-        let chosen = self.chosen_boxes(cx).into_iter().filter_map(|b| self.outline_of(b, cx)).collect();
+        let chosen = self.chosen_boxes(cx).into_iter().filter_map(|b| self.outline_of(b, cx));
+        let chosen = chosen.chain(self.stretched(cx)).collect();
         Scene { pages, hover, chosen, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 }
@@ -349,7 +361,7 @@ impl Render for PageView {
             .on_action(cx.listener(Self::split_box))
             .on_action(cx.listener(Self::join_boxes))
             .on_action(cx.listener(Self::delete_boxes))
-            .on_action(cx.listener(Self::release_boxes))
+            .on_action(cx.listener(Self::add_text_here))
             .child(canvas(prepare, paint).size_full())
             .children(self.editor.clone())
             .child(text::pointer(this.clone()))

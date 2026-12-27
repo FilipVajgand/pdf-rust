@@ -57,8 +57,7 @@ impl Page {
         });
         let changed: HashSet<usize> = edits.clone().flat_map(letters).copied().collect();
         let is_same = |b: &&PageBox| letters(&b.text).iter().all(|id| !changed.contains(id));
-        let has_text = |b: &TextBox| b.chars.iter().any(|c| !c.text.trim().is_empty());
-        let edits = edits.enumerate().filter(|(_, b)| has_text(b));
+        let edits = edits.enumerate().filter(|(_, b)| b.has_text());
         let edits = edits.map(|(slot, b)| PageBox::new(Some(slot), b.clone(), &fonts));
         self.originals().iter().filter(is_same).cloned().chain(edits).collect()
     }

@@ -1,21 +1,26 @@
 //! One window: tools on top, the page list on the left, the pages in the middle.
 
 use crate::{
-    Notice, PageView, Project, Sidebar,
+    Notice, PageView, Project, Sidebar, Tool,
     actions::*,
     dialogs::{self, ask, file_name, tell},
-    look::{Look, TOOLBAR},
+    look::{Look, SIDEBAR, TOOLBAR},
     mac,
 };
 use futures::{FutureExt, future::Shared};
-use gpui::{prelude::FluentBuilder, *};
-use gpui_component::{Disableable, IconName, Sizable, TitleBar, WindowExt, button::*, notification::Notification};
+use gpui::*;
+use gpui_component::{
+    Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
+};
 use pdf_core::{Document, OpenError, Source};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Where the document's name starts. The window's own buttons end at 79.
+const LEFT: Pixels = px(91.);
 
 pub struct Workspace {
     pub project: Entity<Project>,
@@ -256,19 +261,41 @@ impl Workspace {
 
     // What it looks like
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The tools, with their names if there's room.
+    fn tools(&self, window: &Window, cx: &App) -> Div {
+        let (now, has_room) = (self.view.read(cx).tool(), window.viewport_size().width >= px(1000.));
+        let button = |id: &'static str, name: &'static str, icon: &str, tool: Tool, action: Box<dyn Action>| {
+            let icon = Icon::default().path(format!("icons/{icon}.svg"));
+            let button = Button::new(id).ghost().small().icon(icon).selected(now == tool);
+            let button = button.tooltip_with_action(name, &*action, None);
+            let button = if has_room { button.label(name) } else { button.w(px(28.)) };
+            button.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap_1()
+            .child(button("edit-text", "Edit text", "text-cursor", Tool::EditText, Box::new(EditText)))
+            .child(button("add-text", "Add text", "type", Tool::AddText, Box::new(AddText)))
+    }
+
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (look, project) = (Look::of(cx), self.project.read(cx));
         if project.document().pages.is_empty() {
             return TitleBar::new().h(TOOLBAR);
         }
         let is_saved = project.is_saved();
+        let pages = match project.document().pages.len() {
+            1 => "1 page".to_owned(),
+            n => format!("{n} pages"),
+        };
+        let state = if is_saved { pages } else { format!("{pages} · Edited") };
+        let line = |size, height| div().truncate().text_size(px(size)).line_height(px(height));
+        // The tools start where the pages do, unless the name is longer.
         let name = div()
-            .min_w_0()
-            .flex()
-            .gap_2()
-            .text_size(px(13.))
-            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(project.name()))
-            .when(!is_saved, |d| d.child(div().flex_none().text_color(look.faint).child("Edited")));
+            .min_w(SIDEBAR - LEFT)
+            .child(line(13., 17.).font_weight(FontWeight::SEMIBOLD).child(project.name()))
+            .child(line(11., 14.).text_color(look.faint).child(state));
         let zoom = self.view.read(cx).zoom(cx);
         let zoom_button = |id: &'static str, icon: IconName, action: Box<dyn Action>| {
             let button = Button::new(id).ghost().small().icon(icon);
@@ -278,8 +305,7 @@ impl Workspace {
             Button::new("fit").ghost().small().w(px(56.)).label(format!("{:.0}%", zoom * 100.)).tooltip("Fit width");
         let (label, is_off) = if project.path().is_some() { ("Save", is_saved) } else { ("Save as…", false) };
         let save = Button::new("save").primary().small().label(label).disabled(is_off);
-        // The window's own buttons end at 79.
-        TitleBar::new().h(TOOLBAR).pl(px(91.)).child(
+        TitleBar::new().h(TOOLBAR).pl(LEFT).child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -288,6 +314,8 @@ impl Workspace {
                 .gap_1()
                 .pr_3()
                 .child(name)
+                .child(div().w_2().flex_none())
+                .child(self.tools(window, cx))
                 .child(div().flex_1())
                 .child(zoom_button("zoom-out", IconName::Minus, Box::new(ZoomOut)))
                 .child(fit.on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomToFit), cx)))
@@ -321,7 +349,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = |f: fn(&mut Project, &mut Context<Project>)| {
             move |w: &mut Self, cx: &mut Context<Self>| w.project.update(cx, f)
         };
@@ -332,7 +360,10 @@ impl Render for Workspace {
         let (left, right) = (project(|p, cx| p.rotate(-1, cx)), project(|p, cx| p.rotate(1, cx)));
         let delete = project(Project::delete);
         let (zoom_in, zoom_out) = (view(|v, cx| v.zoom_step(true, cx)), view(|v, cx| v.zoom_step(false, cx)));
-        let fit = view(PageView::zoom_to_fit);
+        let (fit, let_go) = (view(PageView::zoom_to_fit), view(PageView::let_go));
+        let pick = |w: &mut Self, tool, window: &mut Window, cx: &mut Context<Self>| {
+            w.view.update(cx, |v, cx| v.pick(tool, window, cx));
+        };
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -359,9 +390,12 @@ impl Render for Workspace {
             .on_action(cx.listener(move |w, _: &ZoomIn, _, cx| zoom_in(w, cx)))
             .on_action(cx.listener(move |w, _: &ZoomOut, _, cx| zoom_out(w, cx)))
             .on_action(cx.listener(move |w, _: &ZoomToFit, _, cx| fit(w, cx)))
+            .on_action(cx.listener(move |w, _: &EditText, window, cx| pick(w, Tool::EditText, window, cx)))
+            .on_action(cx.listener(move |w, _: &AddText, window, cx| pick(w, Tool::AddText, window, cx)))
+            .on_action(cx.listener(move |w, _: &LetGo, _, cx| let_go(w, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_drop(cx.listener(|w, files: &ExternalPaths, window, cx| w.add_files(files.paths(), None, window, cx)))
-            .child(self.toolbar(cx))
+            .child(self.toolbar(window, cx))
             .child(self.body(cx).flex_1().min_h_0())
     }
 }
@@ -439,7 +473,7 @@ fn say(notice: &Notice, view: &Entity<PageView>, window: &mut Window, cx: &mut A
         let view = view.clone();
         Button::new("add-text").small().label("Add text").on_click(cx.listener(move |note, _, window, cx| {
             note.dismiss(window, cx);
-            let _ = view.update(cx, |view, cx| view.add_text(page, at, window, cx));
+            let _ = view.update(cx, |view, cx| view.add_text(page, at, None, window, cx));
         }))
     };
     window.push_notification(note.action(add).autohide(true), cx);

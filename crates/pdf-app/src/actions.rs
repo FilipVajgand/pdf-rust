@@ -25,6 +25,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomToFit,
+        EditText,
+        AddText,
+        AddTextHere,
         Bold,
         Italic,
         Larger,
@@ -32,7 +35,7 @@ actions!(
         SplitBox,
         JoinBoxes,
         DeleteBoxes,
-        ReleaseBoxes,
+        LetGo,
         Minimize,
         Hide,
         HideOthers,
@@ -46,6 +49,8 @@ const WINDOW: &str = "Workspace";
 pub const PAGE_LIST: &str = "PageList";
 /// The same for the pages themselves.
 pub const PAGES: &str = "Pages";
+/// Plain letters are shortcuts only while there's no text to type.
+const NOT_TYPING: &str = "Workspace && !Input";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -67,7 +72,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", PageBelow, Some(PAGE_LIST)),
         KeyBinding::new("backspace", DeleteBoxes, Some(PAGES)),
         KeyBinding::new("delete", DeleteBoxes, Some(PAGES)),
-        KeyBinding::new("escape", ReleaseBoxes, Some(PAGES)),
+        KeyBinding::new("escape", LetGo, Some(NOT_TYPING)),
+        KeyBinding::new("t", AddText, Some(NOT_TYPING)),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
@@ -116,6 +122,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Rotate Right", RotateRight),
             MenuItem::action("Delete Pages", DeletePages),
         ]),
+        Menu::new("Tools").items([MenuItem::action("Edit Text", EditText), MenuItem::action("Add Text", AddText)]),
         Menu::new("Format").items([
             MenuItem::action("Bold", Bold),
             MenuItem::action("Italic", Italic),

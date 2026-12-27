@@ -20,6 +20,8 @@ image.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 objc2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 url.workspace = true
 
 [dev-dependencies]

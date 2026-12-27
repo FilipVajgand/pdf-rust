@@ -450,7 +450,7 @@ impl Screen {
     pub fn add_text(&mut self, index: usize, at: Point<Pixels>) {
         let (page, at) = self.view(|v, cx| v.page_at(at, cx)).expect("a page is there");
         assert_eq!(page, self.page_id(index));
-        self.workspace_update(|w, window, cx| w.view.update(cx, |v, cx| v.add_text(page, at, window, cx)));
+        self.workspace_update(|w, window, cx| w.view.update(cx, |v, cx| v.add_text(page, at, None, window, cx)));
     }
 
     pub fn caret(&mut self) -> Bounds<Pixels> {
