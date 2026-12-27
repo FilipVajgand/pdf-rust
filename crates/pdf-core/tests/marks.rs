@@ -10,23 +10,6 @@ use pdf_core::{
     layout, to_bytes,
 };
 
-/// Some words on a page: where they start, where they end, and their baseline.
-type Place = (f64, f64, f64);
-
-fn find(t: &PageText, words: &str) -> Place {
-    for b in t.blocks().iter().map(|block| TextBox::from_block(t, block)) {
-        let text: String = b.chars.iter().map(|c| c.text.as_str()).collect();
-        if let Some(start) = text.find(words) {
-            let start = text[..start].chars().count();
-            let [first, last] = [start, start + words.chars().count() - 1].map(|i| b.chars[i].was.unwrap());
-            let baseline = b.from.as_ref().unwrap().lines[first.line].baseline;
-            let [a, b] = [first.x, last.x + last.width].map(|x| b.frame * Point::new(x, baseline));
-            return (a.x, b.x, a.y);
-        }
-    }
-    panic!("{words:?} isn't on the page");
-}
-
 /// A page where "@" stands for what `mark` draws for the given words.
 fn marked(content: &str, words: &str, mark: impl Fn(Place) -> String) -> Open {
     let at = find(page(&content.replace('@', "")).f.text(), words);

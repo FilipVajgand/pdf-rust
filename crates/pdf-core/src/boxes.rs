@@ -16,6 +16,7 @@ pub struct PageBox {
     pub text: Arc<TextBox>,
     /// Its outline, in its own space.
     pub bounds: Rect,
+    pub(crate) arranged: Arc<Layout>,
     /// What its letters cover, line by line.
     covers: Vec<Rect>,
 }
@@ -24,7 +25,7 @@ impl PageBox {
     fn new(slot: Option<usize>, text: TextBox, fonts: &PageFonts) -> Self {
         let arranged = layout(&text, fonts);
         let covers = covered(&text, &arranged, |_| true);
-        Self { slot, text: Arc::new(text), bounds: arranged.bounds, covers }
+        Self { slot, text: Arc::new(text), bounds: arranged.bounds, arranged: Arc::new(arranged), covers }
     }
 }
 

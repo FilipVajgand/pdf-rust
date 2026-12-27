@@ -1,7 +1,7 @@
-//! What can be put on a page besides text: pictures and drawings.
+//! What can be put on a page besides text: pictures, drawings and marker.
 
 use crate::{Bitmap, DrawError, Edit, Page, Picture, draw};
-use hayro::vello_cpu::kurbo::{Affine, BezPath, ParamCurveNearest, Point, Rect, Size, Vec2};
+use hayro::vello_cpu::kurbo::{Affine, BezPath, ParamCurveNearest, Point, Rect, Shape, Size, Vec2};
 use std::sync::Arc;
 
 /// Nothing gets smaller than this many points, because it couldn't be found again.
@@ -10,7 +10,7 @@ const SMALLEST: f64 = 4.0;
 /// Something that was put on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    /// From the item's own space to the page. Its own space starts at its top left and runs downwards.
+    /// From the item's own space, which starts at one of its corners, to the page.
     pub frame: Affine,
     /// How large it is in its own space.
     pub size: Size,
@@ -21,6 +21,7 @@ pub struct Item {
 pub enum What {
     Picture(Arc<Picture>),
     Ink(Arc<Ink>),
+    Highlight(Arc<Highlight>),
 }
 
 /// Lines drawn by hand.
@@ -32,21 +33,92 @@ pub struct Ink {
     pub color: [u8; 3],
 }
 
+/// Marker over words, or over a part of a picture. What's below can still be seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Highlight {
+    /// The corners of each area.
+    pub areas: Vec<[Point; 4]>,
+    pub color: [u8; 3],
+}
+
+impl Highlight {
+    pub(crate) fn outline(&self) -> BezPath {
+        let mut path = BezPath::new();
+        for area in &self.areas {
+            let mut corners = *area;
+            // Where areas go round different ways, there would be nothing.
+            if (corners[1] - corners[0]).cross(corners[2] - corners[1]) < 0.0 {
+                corners.reverse();
+            }
+            path.move_to(corners[0]);
+            corners[1..].iter().for_each(|corner| path.line_to(*corner));
+            path.close_path();
+        }
+        path
+    }
+}
+
+/// The smallest upright area around some points.
+fn around(mut points: impl Iterator<Item = Point>) -> Rect {
+    let first = points.next().unwrap_or_default();
+    points.fold(Rect::from_points(first, first), |area, p| area.union_pt(p))
+}
+
 impl Item {
     pub fn picture(picture: &Arc<Picture>) -> Self {
         let size = Size::new(picture.width as f64, picture.height as f64);
         Self { frame: Affine::IDENTITY, size, what: What::Picture(picture.clone()) }
     }
 
-    /// Lines through these points. It's as large as they are.
+    /// Lines through these points. It's as large as they are, and where they are.
     pub fn ink(strokes: &[Vec<Point>], width: f64, color: [u8; 3]) -> Self {
-        let mut points = strokes.iter().flatten();
-        let first = points.next().copied().unwrap_or_default();
-        let area = points.fold(Rect::from_origin_size(first, Size::ZERO), |area, p| area.union_pt(*p));
-        let area = area.inflate(width / 2.0, width / 2.0);
-        let moved = |stroke: &Vec<Point>| stroke.iter().map(|p| *p - area.origin().to_vec2()).collect();
+        let area = around(strokes.iter().flatten().copied()).inflate(width / 2.0, width / 2.0);
+        let origin = area.origin().to_vec2();
+        let moved = |stroke: &Vec<Point>| stroke.iter().map(|p| *p - origin).collect();
         let strokes = strokes.iter().filter(|s| !s.is_empty()).map(moved).collect();
-        Self { frame: Affine::IDENTITY, size: area.size(), what: What::Ink(Arc::new(Ink { strokes, width, color })) }
+        let what = What::Ink(Arc::new(Ink { strokes, width, color }));
+        Self { frame: Affine::translate(origin), size: area.size(), what }
+    }
+
+    /// Marker over these areas, given by their corners. It's where they are.
+    pub fn highlight(areas: &[[Point; 4]], color: [u8; 3]) -> Self {
+        let area = around(areas.iter().flatten().copied());
+        let origin = area.origin().to_vec2();
+        let areas = areas.iter().map(|corners| corners.map(|p| p - origin)).collect();
+        let what = What::Highlight(Arc::new(Highlight { areas, color }));
+        Self { frame: Affine::translate(origin), size: area.size(), what }
+    }
+
+    /// The colour of a drawing or of marker.
+    pub fn color(&self) -> Option<[u8; 3]> {
+        match &self.what {
+            What::Picture(_) => None,
+            What::Ink(ink) => Some(ink.color),
+            What::Highlight(marker) => Some(marker.color),
+        }
+    }
+
+    /// The same in another colour. Pictures keep theirs.
+    pub fn with_color(&self, color: [u8; 3]) -> Self {
+        let what = match &self.what {
+            What::Picture(_) => self.what.clone(),
+            What::Ink(ink) => What::Ink(Arc::new(Ink { color, ..(**ink).clone() })),
+            What::Highlight(marker) => What::Highlight(Arc::new(Highlight { color, ..(**marker).clone() })),
+        };
+        Self { what, ..self.clone() }
+    }
+
+    /// How thick the lines of a drawing are on the page, in points.
+    pub fn line_width(&self) -> Option<f64> {
+        let What::Ink(ink) = &self.what else { return None };
+        Some(ink.width * self.scale())
+    }
+
+    /// The same drawing with lines this thick. They stay where they are.
+    pub fn with_line_width(&self, width: f64) -> Self {
+        let What::Ink(ink) = &self.what else { return self.clone() };
+        let new = Self::ink(&ink.strokes, width / self.scale(), ink.color);
+        Self { frame: self.frame * new.frame, ..new }
     }
 
     /// Puts it on a page. The area is in points from the page's top left, as you see it.
@@ -76,26 +148,38 @@ impl Item {
             What::Picture(_) => true,
             What::Ink(ink) => {
                 let reach = reach + ink.width / 2.0;
-                let is_near = |path: BezPath| path.segments().any(|s| s.nearest(at, 0.1).distance_sq <= reach * reach);
-                ink.strokes.iter().any(|stroke| is_near(smooth(stroke)))
+                ink.strokes.iter().any(|stroke| is_near(&smooth(stroke), at, reach))
+            }
+            What::Highlight(marker) => {
+                let outline = marker.outline();
+                outline.contains(at) || is_near(&outline, at, reach)
             }
         }
     }
 
-    /// The same with one corner at another place of the page. The opposite one stays where it is, and the
-    /// shape stays the same.
+    /// The same with one corner at another place of the page. The opposite one stays where it is, and so does the
+    /// shape, unless it's marker.
     pub fn resized(&self, right: bool, bottom: bool, to: Point) -> Self {
         let corner = |right, bottom| {
             Point::new(if right { self.size.width } else { 0.0 }, if bottom { self.size.height } else { 0.0 })
         };
         let fixed = corner(!right, !bottom);
         let (before, after) = (corner(right, bottom) - fixed, self.frame.inverse() * to - fixed);
-        let smallest = SMALLEST / (self.size.min_side() * self.scale());
-        let by = (after.dot(before) / before.hypot2()).max(smallest);
+        let smallest = |side: f64| SMALLEST / (side.abs() * self.scale());
+        let by = if let What::Highlight(_) = self.what {
+            let side = |after: f64, before: f64| (after / before).max(smallest(before));
+            Affine::scale_non_uniform(side(after.x, before.x), side(after.y, before.y))
+        } else {
+            Affine::scale((after.dot(before) / before.hypot2()).max(smallest(self.size.min_side())))
+        };
         let fixed = fixed.to_vec2();
-        let frame = self.frame * Affine::translate(fixed) * Affine::scale(by) * Affine::translate(-fixed);
+        let frame = self.frame * Affine::translate(fixed) * by * Affine::translate(-fixed);
         Self { frame, ..self.clone() }
     }
+}
+
+fn is_near(path: &BezPath, at: Point, reach: f64) -> bool {
+    path.segments().any(|s| s.nearest(at, 0.1).distance_sq <= reach * reach)
 }
 
 /// A line without corners through some points, or a dot if there's only one.
@@ -121,5 +205,5 @@ pub fn draw_item(item: &Item, to_view: Affine, scale: f32) -> Result<Bitmap, Dra
     let item = Item { frame: to_page * to_view * item.frame, ..item.clone() };
     let pixels = |side: f64| ((side * scale as f64).round() as u32).max(1);
     let part = draw::Part { x: 0, y: 0, width: pixels(area.width()), height: pixels(area.height()) };
-    draw::draw_clear(&page.with(Edit::Item(item)), scale as f64 / larger, part)
+    draw::draw_clear(&page.with(None, Edit::Item(item)), scale as f64 / larger, part)
 }

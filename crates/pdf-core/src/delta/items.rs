@@ -1,4 +1,4 @@
-//! Writes pictures and drawings.
+//! Writes pictures, drawings and marker.
 
 use super::{
     Changes,
@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{Item, Picture, What, items::smooth};
 use hayro::vello_cpu::kurbo::{BezPath, PathEl, Point, QuadBez};
-use lopdf::{Object, ObjectId, Stream};
+use lopdf::{Object, ObjectId, Stream, dictionary};
 
 impl Changes<'_> {
     /// Puts something above everything that's on the page so far.
@@ -28,6 +28,17 @@ impl Changes<'_> {
                 write(&mut out, "j", vec![1.into()]);
                 ink.strokes.iter().for_each(|stroke| write_path(&mut out, &smooth(stroke)));
                 write(&mut out, "S", vec![]);
+            }
+            What::Highlight(marker) => {
+                // This darkens what's below instead of covering it.
+                let (id, doc) = (self.new.add(dictionary! { "BM" => "Multiply" }), &self.source.doc);
+                let name = self.changed(0).names.add(doc, b"ExtGState", id);
+                write(&mut out, "gs", vec![Object::Name(name)]);
+                write_matrix(&mut out, "cm", item.frame);
+                write(&mut out, "rg", marker.color.map(|c| number(c as f64 / 255.0)).to_vec());
+                // All at once, so that nothing gets darker where two areas meet.
+                write_path(&mut out, &marker.outline());
+                write(&mut out, "f", vec![]);
             }
         }
         out.extend(b"Q\n");

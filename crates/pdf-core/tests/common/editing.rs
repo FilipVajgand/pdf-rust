@@ -57,6 +57,23 @@ pub fn change(f: &PageFonts, b: &mut TextBox, old: &str, new: &str) {
     f.type_in(b, start..start + old.chars().count(), new, None);
 }
 
+/// Some words on a page: where they start, where they end, and their baseline.
+pub type Place = (f64, f64, f64);
+
+pub fn find(t: &PageText, words: &str) -> Place {
+    for b in t.blocks().iter().map(|block| TextBox::from_block(t, block)) {
+        let text: String = b.chars.iter().map(|c| c.text.as_str()).collect();
+        if let Some(start) = text.find(words) {
+            let start = text[..start].chars().count();
+            let [first, last] = [start, start + words.chars().count() - 1].map(|i| b.chars[i].was.unwrap());
+            let baseline = b.from.as_ref().unwrap().lines[first.line].baseline;
+            let [a, b] = [first.x, last.x + last.width].map(|x| b.frame * Point::new(x, baseline));
+            return (a.x, b.x, a.y);
+        }
+    }
+    panic!("{words:?} isn't on the page");
+}
+
 /// A letter as a person sees it: what it says and where it is.
 pub type Seen = (String, Point);
 

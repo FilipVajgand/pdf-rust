@@ -71,10 +71,15 @@ impl Layout {
 
     /// The character at a position, or the nearest one on that line.
     pub fn char_at(&self, at: Point) -> Option<usize> {
+        self.char_near(at).map(|(i, _)| i)
+    }
+
+    /// The same, and how far beside the position it is.
+    pub(crate) fn char_near(&self, at: Point) -> Option<(usize, f64)> {
         let line = &self.lines[self.line_near(at.y)];
         let shown = line.chars.clone().zip(&line.at).filter(|(_, at)| at.shown);
-        let off = |c: &(usize, &crate::At)| (c.1.x - at.x).max(at.x - c.1.x - c.1.width).max(0.0);
-        shown.min_by(|a, b| off(a).total_cmp(&off(b))).map(|(i, _)| i)
+        let off = |place: &crate::At| (place.x - at.x).max(at.x - place.x - place.width).max(0.0);
+        shown.map(|(i, place)| (i, off(place))).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The areas that show which characters are selected.

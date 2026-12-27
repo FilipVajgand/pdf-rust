@@ -62,11 +62,13 @@ impl Page {
         Self { id: PageId::next(), source: FILE.clone(), index: 0, turns: 0, edits: vec![], known: Known::default() }
     }
 
-    /// The same page with something more on top.
-    pub(crate) fn with(mut self, edit: Edit) -> Self {
-        self.edits.push(Arc::new(edit));
-        self.known = Known::default();
-        self
+    /// The same page with another change in this slot, or with something more on top.
+    pub fn with(&self, slot: Option<usize>, edit: Edit) -> Self {
+        let mut page = self.clone();
+        let slot = slot.unwrap_or(page.edits.len());
+        page.edits.splice(slot..(slot + 1).min(page.edits.len()), [Arc::new(edit)]);
+        page.known = Known::default();
+        page
     }
 
     /// The same page without one of its changes.

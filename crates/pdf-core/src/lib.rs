@@ -11,6 +11,7 @@ mod fonts;
 mod items;
 mod layout;
 mod letters;
+mod marked;
 mod marks;
 
 mod objects;
@@ -35,11 +36,12 @@ pub use fonts::{
     pdf::{Code, PdfFont},
 };
 pub use hayro::vello_cpu::kurbo;
-pub use items::{Ink, Item, What, draw_item, smooth};
+pub use items::{Highlight, Ink, Item, What, draw_item, smooth};
 pub use layout::{At, Layout, Line, Measure, layout};
 pub use letters::{
     Clip, Letter, Note, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
 };
+pub use marked::{letters_between, word_at};
 pub use marks::{Mark, MarkKind, MarkPart};
 
 pub use objects::NewObjects;
