@@ -141,7 +141,7 @@ There are two parts: a core library with no window, and the app on top of it.
 
 **One path for drawing and saving.** A single function turns a page plus its edits into the final PDF page. Saving uses it for every page. Drawing uses it for edited pages: the one-page result is a small PDF in memory, which hayro draws. Unedited pages are drawn straight from the source file.
 
-**While typing.** Entering a box draws the page once without that box's text. Each keystroke redraws only the box's text on top, using the same code that saves it.
+**While typing.** Each keystroke redraws the page with the change applied, using the same code that saves it. The first test measured 2 to 10 ms per page, so the text doesn't need a layer of its own.
 
 **Changing text**
 
