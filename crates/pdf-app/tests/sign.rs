@@ -93,7 +93,7 @@ fn signature_is_reused_after_restart() {
     assert!(is_near(place.center().x, middle.x, 1.) && is_near(place.center().y, middle.y, 1.), "{place:?}");
     // About as large as a signature. The page is shown at 1.6 times its size.
     let (width, height) = (f32::from(place.size.width) / 1.6, f32::from(place.size.height) / 1.6);
-    assert!((width - 160.).abs() < 1. || (height - 60.).abs() < 1., "{width} {height}");
+    assert!(width < 161. && height < 61. && (width > 159. || height > 59.), "{width} {height}");
     let shot = s.shot("signed");
     assert_eq!(color(&shot, middle + point(px(0.), px(-60.))), BLUE);
     assert!(shot.pixels().filter(|p| p.0[..3] == [0, 0, 0]).count() > 500, "the ink is there");
@@ -121,12 +121,15 @@ fn clear_and_cancel() {
     let folder = empty_folder();
     let mut s = started("", &folder);
     sign(&mut s);
-    // There's nothing to use yet.
+    // There's nothing to use yet, so the paper stays.
     s.click(dialog("use"));
     s.keys("enter");
     s.wait(1.);
     draw(&mut s);
+    let on_line = dialog("paper") + point(px(105.), px(5.));
+    assert_eq!(color(&s.shot("signature-drawn"), on_line), [0; 3]);
     s.click(dialog("clear"));
+    assert_eq!(color(&s.shot("signature-cleared"), on_line), [255; 3]);
     s.click(dialog("use"));
     assert_eq!(s.items(0).len(), 0);
     draw(&mut s);
@@ -159,6 +162,10 @@ fn a_line_ends_at_the_edge_of_the_paper() {
     // It was released outside of the window, where nobody saw it.
     s.move_to(middle + point(px(20.), px(60.)), None);
     s.move_to(middle + point(px(90.), px(60.)), None);
+    // A press beside the paper doesn't go on with the line.
+    s.press(middle - point(px(0.), px(120.)), NONE, 1);
+    s.move_to(middle, Some(MouseButton::Left));
+    s.release(middle, NONE, 1);
     s.shot("signature-edge");
     s.click(dialog("use"));
     s.wait(1.);
@@ -281,7 +288,7 @@ fn damaged_files_are_skipped() {
     s.click(kept(0));
     s.wait(1.);
     let What::Ink(ink) = s.items(0)[0].what.clone() else { panic!("it isn't a drawing") };
-    assert_eq!(ink.strokes[0].len(), 2);
+    assert!(is_near(px(ink.strokes[0][1].x as f32), px(121.), 1.), "{:?}", ink.strokes);
 }
 
 #[test]

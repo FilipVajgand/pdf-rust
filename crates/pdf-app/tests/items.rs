@@ -71,6 +71,10 @@ fn a_photo_takes_at_most_half_the_page() {
     let (place, page) = (s.place(0, 0), s.page(0));
     assert!(is_near(place.size.height, page.size.height * 0.5, 1.), "{place:?}");
     assert!(is_near(place.size.width, page.size.height * 0.375, 1.), "{place:?}");
+    s.drop_files(&[picture("wide.jpg", 1600, 400, RED)], middle);
+    let place = s.place(0, 1);
+    assert!(is_near(place.size.width, page.size.width * 0.5, 1.), "{place:?}");
+    assert!(is_near(place.size.height, page.size.width * 0.125, 1.), "{place:?}");
 }
 
 #[test]
@@ -117,6 +121,16 @@ fn a_drop_beside_the_page_goes_to_its_edge() {
     s.drop_files(&[picture("red.png", 120, 80, RED)], beside);
     let (place, page) = (s.place(0, 0), s.page(0));
     assert!(is_near(place.center().x, page.right(), 1.), "{place:?}");
+}
+
+#[test]
+fn a_drop_on_the_tools_goes_to_the_middle() {
+    let mut s = Screen::new(&[page("")]);
+    let tools = point(s.page(0).left() + px(20.), px(22.));
+    s.drop_files(&[picture("red.png", 120, 80, RED)], tools);
+    let (place, page) = (s.place(0, 0), s.page(0));
+    assert!(is_near(place.center().x, page.center().x, 1.), "{place:?}");
+    assert!(is_near(place.center().y, page.center().y, 1.), "{place:?}");
 }
 
 #[test]
@@ -274,6 +288,44 @@ fn it_can_go_to_another_page() {
 }
 
 #[test]
+fn a_corner_stays_on_its_page() {
+    let b = PdfBuilder::new().page(400., 300., "").page(400., 300., "");
+    let mut s = Screen::new(&[file("two.pdf", &b.build())]);
+    (0..3).for_each(|_| s.keys("cmd--"));
+    let (first, second) = (s.page(0), s.page(1));
+    s.drop_files(&[picture("red.png", 120, 80, RED)], first.center());
+    let before = s.place(0, 0);
+    s.drag(before.bottom_right(), second.center());
+    assert_eq!((s.items(0).len(), s.items(1).len()), (1, 0));
+    let now = s.place(0, 0);
+    assert!(is_near(now.left(), before.left(), 0.5) && now.size.width > before.size.width * 1.5, "{now:?}");
+}
+
+#[test]
+fn released_outside_of_the_window() {
+    let (mut s, before) = with_picture(120, 80);
+    s.press(before.center(), NONE, 1);
+    s.move_to(before.center() + by(40., 0.), Some(MouseButton::Left));
+    assert!(is_same(s.place(0, 0), before), "it's not there yet");
+    // Nobody saw the release, but no button is pressed any more.
+    s.move_to(before.center() + by(90., 0.), None);
+    assert!(is_same(s.place(0, 0), before + by(40., 0.)), "{:?}", s.place(0, 0));
+    s.move_to(before.center() + by(140., 0.), None);
+    assert!(is_same(s.place(0, 0), before + by(40., 0.)));
+}
+
+#[test]
+fn something_small_can_be_moved() {
+    let (mut s, before) = with_picture(16, 12);
+    s.click(before.center());
+    s.drag(before.center(), before.center() + by(60., 40.));
+    let now = s.place(0, 0);
+    assert!(is_same(now, before + by(60., 40.)), "{before:?} {now:?}");
+    s.drag(now.bottom_right(), now.bottom_right() + by(40., 30.));
+    assert!(s.place(0, 0).size.width > before.size.width + px(35.), "its corners can be dragged, too");
+}
+
+#[test]
 fn it_stays_within_reach() {
     let (mut s, before) = with_picture(120, 80);
     s.drag(before.center(), before.center() + by(-420., -300.));
@@ -364,6 +416,10 @@ fn letting_go() {
     s.keys("t");
     assert!(!s.is_holding());
     assert_eq!(s.view(|v, _| v.tool()), Tool::AddText);
+    // A new picture can be moved right away, so that tool is put away.
+    s.drop_files(&[picture("blue.png", 120, 80, BLUE)], place.center());
+    assert!(s.is_holding());
+    assert_eq!(s.view(|v, _| v.tool()), Tool::EditText);
 }
 
 #[test]

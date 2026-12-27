@@ -266,15 +266,19 @@ fn colours_stay_what_they_are() {
         encoder.write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8).unwrap();
         let mut d = blank();
         put(&mut d, 0, Item::picture(&read(&file)), Rect::new(0.0, 0.0, 80.0, 80.0));
-        pixel(&draw(&saved(&d).pages[0], 1.0, None).unwrap(), 40.0, 40.0)
+        let [one] = &pictures(&to_bytes(&d).unwrap())[..] else { panic!("one picture") };
+        let kind = one.dict.get(b"ColorSpace").unwrap().clone();
+        (pixel(&draw(&saved(&d).pages[0], 1.0, None).unwrap(), 40.0, 40.0), kind)
     };
     // Photos from an iPhone and screenshots describe their colours like this. These are the names that the same red
     // has on ordinary screens.
-    let found = red("Display P3");
+    let (found, kind) = red("Display P3");
     assert!(is_close(found, [218, 43, 28], 6), "{found:?}");
+    assert!(kind.as_array().is_ok(), "{kind:?}");
     // One for another kind of picture doesn't mean anything.
-    let found = red("Generic CMYK Profile");
+    let (found, kind) = red("Generic CMYK Profile");
     assert!(is_close(found, [200, 60, 40], 2), "{found:?}");
+    assert!(kind.as_name().is_ok(), "{kind:?}");
 }
 
 #[test]
@@ -291,6 +295,10 @@ fn photos_for_print() {
     };
     assert!(is_mostly(0.25, 0.25, [true, false, false]) && is_mostly(0.75, 0.25, [false, true, false]));
     assert!(is_mostly(0.25, 0.75, [false, false, true]) && is_mostly(0.75, 0.75, [true, true, false]));
+    // Programs don't agree which way round the four colours are, so there are only three in the file.
+    let [one] = &pictures(&to_bytes(&d).unwrap())[..] else { panic!("one picture") };
+    assert_eq!(one.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), b"DeviceRGB");
+    assert_eq!(one.dict.get(b"Filter").unwrap().as_name().unwrap(), b"FlateDecode");
 }
 
 /// A PNG that shows a rough picture first, for slow connections.
