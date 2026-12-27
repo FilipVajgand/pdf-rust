@@ -312,6 +312,12 @@ impl Row {
         found
     }
 
+    /// Leaves out spaces at the end of the line. They go when something else comes after them.
+    fn without_end(&self, places: Range<usize>) -> Range<usize> {
+        let ink = self.cells.iter().rposition(|c| !c.is_blank).map_or(0, |last| last + 1);
+        places.start..places.end.min(ink).max(places.start + 1)
+    }
+
     fn size_of(&self, places: &Range<usize>) -> f64 {
         self.cells[places.clone()].iter().map(|c| c.size).fold(0.0, f64::max)
     }
@@ -351,7 +357,7 @@ impl Row {
         if first > last || self.cells[first..=last].iter().all(|c| c.is_blank) {
             return None;
         }
-        let places = first..last + 1;
+        let places = self.without_end(first..last + 1);
         let size = self.size_of(&places);
         let (top, bottom) = ((r.y0 - self.baseline) / size, (r.y1 - self.baseline) / size);
         let middle = (top + bottom) / 2.0;
@@ -386,6 +392,7 @@ impl Row {
         let size = self.size_of(&places);
         let (left, right) = (self.cells[first].left - r.x0, r.x1 - self.cells[last].right);
         let has_ink = self.cells[places.clone()].iter().any(|c| !c.is_blank);
+        let places = self.without_end(places);
         (has_ink && left.abs().max(right.abs()) <= LINK_OFF * size).then(|| {
             let (top, bottom) = (r.y0 - self.baseline, r.y1 - self.baseline);
             MarkPart { line, places, shapes: vec![area], left, right, top, bottom, size }
@@ -426,6 +433,7 @@ pub(crate) fn follow(t: &PageText, b: &TextBox, lines: &[Line]) -> Vec<Moved> {
         let shown: Vec<(usize, At)> =
             line.chars.clone().zip(line.at.iter().copied()).filter(|(_, at)| at.shown).collect();
         let is_wrapped = b.chars.get(line.chars.end).is_some_and(|c| c.text != "\n");
+        let last_ink = shown.iter().rfind(|r| !is_blank(r)).map(|r| r.0);
         for (id, mark) in marks.iter().enumerate() {
             let style = |i: usize| &b.styles[b.chars[i].style];
             // Its new colour, if it belongs to this character.
@@ -435,8 +443,8 @@ pub(crate) fn follow(t: &PageText, b: &TextBox, lines: &[Line]) -> Vec<Moved> {
             };
             for run in shown.chunk_by(|x, y| look(x.0) == look(y.0)) {
                 let Some(color) = look(run[0].0).filter(|_| !run.iter().all(is_blank)) else { continue };
-                // The space that a line was wrapped at isn't marked, unless it was before.
-                let ends_line = run.last().map(|r| r.0) == shown.last().map(|r| r.0);
+                // The spaces that a line was wrapped at aren't marked, unless they were before.
+                let ends_line = run.last().map(|r| r.0) >= last_ink;
                 let ink = run.iter().rposition(|r| !is_blank(r)).map_or(run.len(), |last| last + 1);
                 let short = if is_wrapped && ends_line { &run[..ink] } else { run };
                 let known = part_at(b, mark, run, line.baseline).or_else(|| part_at(b, mark, short, line.baseline));

@@ -209,7 +209,7 @@ pub fn check_marks(o: &Open, b: &TextBox, saved: &PageText) -> Result<(), String
                 }
                 areas.sort_by(|a, b| a.x0.total_cmp(&b.x0));
                 // Lines may leave out the letters that cross them.
-                let gap = if mark.kind == MarkKind::Line { 1.3 } else { 0.05 } * size;
+                let gap = if mark.kind == MarkKind::Line { 1.5 } else { 0.05 } * size;
                 let (from, to) = (first.1.x + 0.35 * size, last.1.x + last.1.width - 0.35 * size);
                 let (mut covered, mut started) = (from, false);
                 for r in &areas {

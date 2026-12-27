@@ -320,6 +320,17 @@ fn wrapped_underline_is_on_both_lines() {
 }
 
 #[test]
+fn spaces_at_the_end_of_a_line_are_not_underlined() {
+    let content = "@ BT /F1 12 Tf 50 150 Td (Please bring your) Tj 0 -14 Td (passports to the desk) Tj ET";
+    let o = marked(content, "your", underline);
+    // The typed space is the last thing that's underlined, and the line's own space comes after it.
+    for new in ["yours ", "yours  "] {
+        let t = change_and_save(&o, "Please", "your", new).page_text(0);
+        assert_bars(&t, &[under(find(&t, "yours"))]);
+    }
+}
+
+#[test]
 fn new_look_goes_for_the_underline_too() {
     let red = |o: &Open, words: &str, change: &dyn Fn(&mut pdf_core::Style)| {
         let before = o.boxed("Signed");
