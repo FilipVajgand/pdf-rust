@@ -1,0 +1,287 @@
+//! Every letter on a page: what it says, where it is, and which bytes draw it.
+
+mod listen;
+mod paths;
+mod walk;
+
+use crate::{Source, content::Op, draw::guarded, fonts::pdf::PdfFont};
+use hayro::vello_cpu::kurbo::{Affine, Point, Rect, Vec2};
+use lopdf::ObjectId;
+use std::{ops::Range, sync::Arc};
+
+/// The text of one page, and the lines and boxes around it.
+#[derive(Default)]
+pub struct PageText {
+    pub streams: Vec<Stream>,
+    pub shows: Vec<Show>,
+    /// In the order they're drawn.
+    pub letters: Vec<Letter>,
+    pub shapes: Vec<Shape>,
+    pub fonts: Vec<PdfFont>,
+    /// The drawing engine puts every letter in the same place. If it doesn't, no letter is editable.
+    pub agrees: bool,
+}
+
+/// A list of instructions: the page's own, or those of a drawing it uses.
+pub struct Stream {
+    pub kind: StreamKind,
+    pub bytes: Arc<[u8]>,
+    pub ops: Arc<[Op]>,
+    /// What applies before the first instruction.
+    pub start: State,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKind {
+    Page,
+    /// A drawing used by instruction `op` of stream `parent`.
+    Form {
+        parent: usize,
+        op: usize,
+        id: ObjectId,
+    },
+    /// What a form field or note shows. `index` counts the page's notes.
+    Annotation {
+        index: usize,
+        id: Option<ObjectId>,
+    },
+}
+
+/// One instruction that writes text.
+pub struct Show {
+    pub stream: usize,
+    pub op: usize,
+    /// What applies to its first letter.
+    pub state: State,
+    /// The text position after its last letter.
+    pub after: Affine,
+    pub letters: Range<usize>,
+    /// It's in a layer that can be switched off.
+    layered: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Letter {
+    /// What it says. A joined "fi" is one letter with two characters. Empty if the font doesn't say.
+    pub text: String,
+    pub place: Place,
+    /// Index of the instruction that writes it, in [`PageText::shows`].
+    pub show: usize,
+    pub font: usize,
+    /// From the letter's own space to the page. One unit is the font size, and y points up.
+    pub matrix: Affine,
+    /// Its width.
+    pub advance: f64,
+    /// How far the next letter is: the width plus any extra spacing.
+    pub step: f64,
+    /// Red, green, blue and how solid it is. `None` for patterns and letters that aren't drawn.
+    pub color: Option<[u8; 4]>,
+    pub visible: bool,
+    pub editable: bool,
+}
+
+/// Where a letter's bytes are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub stream: usize,
+    pub op: usize,
+    /// Which entry of a `TJ` list. 0 for the other instructions.
+    pub item: usize,
+    /// Its first byte in that string.
+    pub start: usize,
+    pub len: usize,
+}
+
+/// Everything that decides where the next letter goes and how it looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    /// From the stream's own space to the page.
+    pub ctm: Affine,
+    /// Where the next letter goes.
+    pub text: Affine,
+    /// Where the current line started.
+    pub line: Affine,
+    pub font: Option<usize>,
+    pub size: f64,
+    /// 1 is the font's normal width.
+    pub scale: f64,
+    pub char_space: f64,
+    pub word_space: f64,
+    pub leading: f64,
+    pub rise: f64,
+    pub mode: u8,
+    pub line_width: f64,
+    pub clip: Option<Clip>,
+    /// The instructions in this stream that set the colour, line style and so on.
+    pub settings: Arc<Vec<Setting>>,
+}
+
+/// Nothing is drawn outside of this.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub bounds: Rect,
+    /// The area is exactly this box, not some shape inside it.
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting {
+    pub kind: SettingKind,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingKind {
+    FillSpace,
+    Fill,
+    StrokeSpace,
+    Stroke,
+    LineWidth,
+    LineCap,
+    LineJoin,
+    MiterLimit,
+    Dash,
+    /// A set of settings stored under a name, such as how see-through things are.
+    Named(Vec<u8>),
+}
+
+/// A straight line or a box.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    pub stream: usize,
+    /// The instructions that describe it, without the one that paints it.
+    pub ops: Range<usize>,
+    /// On the page, going round.
+    pub corners: [Point; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Fill,
+    Line,
+    /// The outline of a box.
+    Frame,
+}
+
+impl Source {
+    /// The text of a page. It's worked out once and then remembered.
+    pub fn page_text(&self, index: usize) -> Arc<PageText> {
+        self.texts[index].get_or_init(|| Arc::new(self.read_text(index))).clone()
+    }
+
+    fn read_text(&self, index: usize) -> PageText {
+        let page = &self.pdf.pages()[index];
+        guarded(|| {
+            let (mut text, glyphs) = walk::walk(page);
+            listen::compare(&mut text, &glyphs, page);
+            text
+        })
+        .unwrap_or_default()
+    }
+}
+
+impl PageText {
+    /// What applied to the first letter of the instruction that wrote this one.
+    pub fn state_of(&self, letter: &Letter) -> &State {
+        &self.shows[letter.show].state
+    }
+}
+
+impl Letter {
+    /// Where it starts on the page, on its baseline.
+    pub fn origin(&self) -> Point {
+        self.matrix * Point::ORIGIN
+    }
+
+    /// Roughly the area it covers, in its own space.
+    pub fn area(&self) -> Rect {
+        Rect::new(0.0, -0.2, self.advance.max(0.05), 0.75)
+    }
+}
+
+impl Shape {
+    pub fn bounds(&self) -> Rect {
+        around(&self.corners)
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            ctm: Affine::IDENTITY,
+            text: Affine::IDENTITY,
+            line: Affine::IDENTITY,
+            font: None,
+            size: 1.0,
+            scale: 1.0,
+            char_space: 0.0,
+            word_space: 0.0,
+            leading: 0.0,
+            rise: 0.0,
+            mode: 0,
+            line_width: 1.0,
+            clip: None,
+            settings: Arc::default(),
+        }
+    }
+}
+
+impl State {
+    /// Where the next letter goes, as [`Letter::matrix`].
+    pub fn letter_matrix(&self) -> Affine {
+        self.ctm * self.text * Affine::new([self.size * self.scale, 0.0, 0.0, self.size, 0.0, self.rise])
+    }
+
+    /// Moves on by a letter's width, in font sizes, and some extra spacing, in points.
+    fn step(&mut self, width: Vec2, extra: f64, vertical: bool) {
+        let by = if vertical {
+            Vec2::new(0.0, width.y * self.size + extra)
+        } else {
+            Vec2::new((width.x * self.size + extra) * self.scale, 0.0)
+        };
+        self.text *= Affine::translate(by);
+    }
+
+    fn next_line(&mut self, x: f64, y: f64) {
+        self.line *= Affine::translate((x, y));
+        self.text = self.line;
+    }
+
+    fn set(&mut self, kind: SettingKind, bytes: &[u8]) {
+        let settings = Arc::make_mut(&mut self.settings);
+        settings.retain(|s| match kind {
+            SettingKind::FillSpace => !matches!(s.kind, SettingKind::FillSpace | SettingKind::Fill),
+            SettingKind::StrokeSpace => !matches!(s.kind, SettingKind::StrokeSpace | SettingKind::Stroke),
+            _ => s.kind != kind,
+        });
+        settings.push(Setting { kind, bytes: bytes.to_vec() });
+    }
+
+    /// Only what's also inside `area` is drawn from now on.
+    fn cut(&mut self, area: Clip) {
+        self.clip = Some(match self.clip {
+            Some(old) => Clip { bounds: old.bounds.intersect(area.bounds), exact: old.exact && area.exact },
+            None => area,
+        });
+    }
+}
+
+/// The smallest box around some points.
+fn around(points: &[Point]) -> Rect {
+    let first = points.first().copied().unwrap_or_default();
+    points.iter().fold(Rect::from_points(first, first), |r, &p| r.union_pt(p))
+}
+
+/// The box takes this form on the page: its corners, going round.
+fn corners(r: Rect, to_page: Affine) -> [Point; 4] {
+    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|p| to_page * Point::from(p))
+}
+
+/// The corners lie on a box that isn't slanted.
+fn is_upright(c: &[Point; 4]) -> bool {
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let edges =
+        |c: [Point; 4]| same(c[0].y, c[1].y) && same(c[1].x, c[2].x) && same(c[2].y, c[3].y) && same(c[3].x, c[0].x);
+    edges(*c) || edges([c[1], c[2], c[3], c[0]])
+}

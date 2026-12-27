@@ -4,6 +4,7 @@ pub mod content;
 mod document;
 mod draw;
 mod fonts;
+mod letters;
 mod objects;
 mod save;
 mod source;
@@ -11,6 +12,10 @@ mod source;
 pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
+pub use fonts::pdf::PdfFont;
 pub use hayro::vello_cpu::kurbo;
+pub use letters::{
+    Clip, Letter, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
+};
 pub use save::{SaveError, save, to_bytes, write_file};
 pub use source::{OpenError, Source};

@@ -116,7 +116,7 @@ pub fn draw(page: &Page, scale: f32, part: Option<Part>) -> Result<Bitmap, DrawE
 }
 
 /// A damaged file must not take the app down with it.
-fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, DrawError> {
+pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, DrawError> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| DrawError::Failed)
 }
 

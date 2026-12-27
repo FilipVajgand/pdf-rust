@@ -4554,6 +4554,7 @@ version = "0.1.0"
 dependencies = [
  "fontdb 0.24.0",
  "hayro",
+ "hayro-font",
  "lopdf",
 ]
 

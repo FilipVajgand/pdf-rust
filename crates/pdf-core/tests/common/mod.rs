@@ -163,3 +163,35 @@ pub fn poppler_text(pdf: &[u8]) -> Option<String> {
     c.stdin.take().unwrap().write_all(pdf).ok()?;
     Some(String::from_utf8_lossy(&c.wait_with_output().ok()?.stdout).into_owned())
 }
+
+/// A table that says which text each code stands for, as fonts carry it.
+pub fn to_unicode(doc: &mut Document, entries: &[(&str, &str)]) -> ObjectId {
+    let mut map = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Test def /CMapType 2 def\n",
+    );
+    let width = entries.first().map_or(2, |e| e.0.len());
+    map += &format!("1 begincodespacerange <{}> <{}> endcodespacerange\n", "0".repeat(width), "F".repeat(width));
+    map += &format!("{} beginbfchar\n", entries.len());
+    for (code, text) in entries {
+        let hex: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        map += &format!("<{code}> <{hex}>\n");
+    }
+    map += "endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    doc.add_object(Stream::new(Dictionary::new(), map.into_bytes()))
+}
+
+/// Numbers that look random but are the same on every run.
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides.max(1) as u64) as usize
+    }
+
+    pub fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.roll(from.len())]
+    }
+}

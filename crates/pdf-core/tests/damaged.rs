@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{PdfBuilder, simple};
+use common::{Dice, PdfBuilder, simple};
 use pdf_core::{Document, Page, Source, draw, to_bytes};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -15,18 +15,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-
-/// Repeatable pseudo-random numbers.
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % sides.max(1) as u64) as usize
-    }
-}
 
 /// Changes, removes, repeats or swaps a few pieces of a file.
 fn damage(bytes: &[u8], dice: &mut Dice) -> Vec<u8> {
@@ -100,7 +88,11 @@ fn damaged_files_never_crash_or_hang() {
                     let can_draw = |page: &Arc<Page>| {
                         *busy.lock().unwrap() = None;
                         let (page, (done, wait)) = (page.clone(), mpsc::channel());
-                        std::thread::spawn(move || done.send(draw(&page, 0.5, None).is_ok()));
+                        std::thread::spawn(move || {
+                            // Looking for the text comes with the same risk.
+                            page.source.page_text(page.index);
+                            done.send(draw(&page, 0.5, None).is_ok())
+                        });
                         wait.recv_timeout(LIMIT) == Ok(true)
                     };
                     let what = AssertUnwindSafe(|| {

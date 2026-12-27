@@ -9,6 +9,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 hayro = "0.10"
+hayro-font = "0.6"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 fontdb = "0.24"
 anyhow = "1"

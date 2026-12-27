@@ -1,11 +1,12 @@
 //! Opening PDF files.
 
+use crate::PageText;
 use hayro::hayro_syntax::Pdf;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// An opened PDF file. It never changes after opening: edits live in the page list.
@@ -25,6 +26,8 @@ pub struct Source {
     pub restricted: bool,
     /// The file has a digital signature.
     pub signed: bool,
+    /// The text of each page, once somebody asked for it.
+    pub(crate) texts: Vec<OnceLock<Arc<PageText>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +106,8 @@ impl Source {
         }
         let pdf = pdf.ok_or_else(|| OpenError::Unreadable("its pages are damaged".into()))?;
         let signed = doc.objects.values().any(is_filled_signature);
-        Ok(Self { name: name.into(), path: None, bytes, doc, pdf, page_ids, had_password, restricted, signed })
+        let texts = page_ids.iter().map(|_| OnceLock::new()).collect();
+        Ok(Self { name: name.into(), path: None, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts })
     }
 }
 

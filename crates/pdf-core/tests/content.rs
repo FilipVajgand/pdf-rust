@@ -99,7 +99,7 @@ fn compare(bytes: &[u8]) -> Result<usize, String> {
         let Some(op) = ops.get(n) else { return Err(format!("instruction {n} is missing")) };
         let numbers = |o: &Operand| if let Operand::Number(v) = o { Some(*v) } else { None };
         let same = op.name(bytes) == &**expected.operator
-            && op.operands.iter().map(numbers).eq(expected.operands().map(|o| number(&o)));
+            && op.operands.iter().map(numbers).eq(expected.operands().map(|o| number(o)));
         if !same {
             return Err(format!("instruction {n} at {:?}: {op:?} instead of {expected:?}", op.range));
         }

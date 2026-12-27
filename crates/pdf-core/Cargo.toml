@@ -7,5 +7,6 @@ description = "Opens, draws, edits and saves PDFs. No window."
 
 [dependencies]
 hayro.workspace = true
+hayro-font.workspace = true
 lopdf.workspace = true
 fontdb.workspace = true
