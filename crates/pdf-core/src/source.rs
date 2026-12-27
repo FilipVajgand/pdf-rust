@@ -1,0 +1,119 @@
+//! Opening PDF files.
+
+use hayro::hayro_syntax::Pdf;
+use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// An opened PDF file. It never changes after opening: edits live in the page list.
+pub struct Source {
+    /// The file's name, without its folder.
+    pub name: String,
+    pub path: Option<PathBuf>,
+    /// The file without its encryption. This is what gets drawn.
+    pub bytes: Arc<Vec<u8>>,
+    /// The same file as a tree of objects. This is what gets copied when saving.
+    pub doc: Document,
+    pub pdf: Pdf,
+    pub page_ids: Vec<ObjectId>,
+    /// It took a password to open.
+    pub had_password: bool,
+    /// The author marked the file as not to be changed.
+    pub restricted: bool,
+    /// The file has a digital signature.
+    pub signed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    NeedsPassword,
+    WrongPassword,
+    Unreadable(String),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsPassword => f.write_str("This PDF needs a password."),
+            Self::WrongPassword => f.write_str("That password didn't open the PDF."),
+            Self::Unreadable(why) => write!(f, "This file can't be read as a PDF ({why})."),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<lopdf::Error> for OpenError {
+    fn from(e: lopdf::Error) -> Self {
+        match e {
+            lopdf::Error::InvalidPassword => Self::WrongPassword,
+            e => Self::Unreadable(e.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for OpenError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Unreadable(e.to_string())
+    }
+}
+
+impl Source {
+    pub fn open(path: &Path, password: Option<&str>) -> Result<Arc<Self>, OpenError> {
+        let bytes = std::fs::read(path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut source = Self::read(&name, bytes, password)?;
+        source.path = Some(path.to_owned());
+        Ok(Arc::new(source))
+    }
+
+    pub fn from_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<Arc<Self>, OpenError> {
+        Self::read(name, bytes, password).map(Arc::new)
+    }
+
+    fn read(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<Self, OpenError> {
+        // Files that only need the empty password come out of this already decrypted.
+        let mut doc = Document::load_mem(&bytes)?;
+        let had_password = doc.is_encrypted();
+        let mut is_owner = false;
+        if had_password {
+            let password = password.ok_or(OpenError::NeedsPassword)?;
+            is_owner = doc.authenticate_owner_password(password).is_ok();
+            doc = Document::load_mem_with_options(&bytes, LoadOptions::with_password(password))?;
+        }
+        let may_change = |p: Permissions| p.contains(Permissions::MODIFIABLE);
+        let restricted = !is_owner && doc.encryption_state.as_ref().is_some_and(|s| !may_change(s.permissions()));
+
+        let page_ids: Vec<ObjectId> = doc.page_iter().collect();
+        if page_ids.is_empty() {
+            return Err(OpenError::Unreadable("it has no pages".into()));
+        }
+        let mut bytes = Arc::new(bytes);
+        if doc.was_encrypted() {
+            bytes = Arc::new(rewrite(&mut doc)?);
+        }
+        let mut pdf = Pdf::new(bytes.clone()).ok().filter(|p| p.pages().len() == page_ids.len());
+        if pdf.is_none() {
+            // The two readers disagree about a damaged file, so both get a cleaned-up copy.
+            bytes = Arc::new(rewrite(&mut doc)?);
+            pdf = Pdf::new(bytes.clone()).ok().filter(|p| p.pages().len() == page_ids.len());
+        }
+        let pdf = pdf.ok_or_else(|| OpenError::Unreadable("its pages are damaged".into()))?;
+        let signed = doc.objects.values().any(is_filled_signature);
+        Ok(Self { name: name.into(), path: None, bytes, doc, pdf, page_ids, had_password, restricted, signed })
+    }
+}
+
+fn rewrite(doc: &mut Document) -> Result<Vec<u8>, OpenError> {
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+fn is_filled_signature(object: &Object) -> bool {
+    let is = |d: &Dictionary| d.get(b"FT").and_then(Object::as_name).is_ok_and(|n| n == b"Sig") && d.has(b"V");
+    object.as_dict().is_ok_and(is)
+}

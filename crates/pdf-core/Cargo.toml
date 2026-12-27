@@ -1,0 +1,10 @@
+[package]
+name = "pdf-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Opens, draws, edits and saves PDFs. No window."
+
+[dependencies]
+hayro.workspace = true
+lopdf.workspace = true

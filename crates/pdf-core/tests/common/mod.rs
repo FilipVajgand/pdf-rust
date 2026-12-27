@@ -1,0 +1,97 @@
+//! Builds small PDFs for tests.
+#![allow(dead_code)]
+
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
+
+pub struct PdfBuilder {
+    pub doc: Document,
+    pub root: ObjectId,
+    tree: ObjectId,
+    pub pages: Vec<ObjectId>,
+    fonts: Dictionary,
+}
+
+impl PdfBuilder {
+    pub fn new() -> Self {
+        let mut doc = Document::with_version("1.7");
+        let tree = doc.new_object_id();
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+        doc.trailer.set("Root", root);
+        let id = Object::String(b"0123456789abcdef".to_vec(), StringFormat::Literal);
+        doc.trailer.set("ID", vec![id.clone(), id]);
+        Self { doc, root, tree, pages: vec![], fonts: Dictionary::new() }
+    }
+
+    /// Adds one of the standard fonts, available on every page under `name`.
+    pub fn font(mut self, name: &str, base: &str) -> Self {
+        let id = self.doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base, "Encoding" => "WinAnsiEncoding",
+        });
+        self.fonts.set(name, id);
+        self
+    }
+
+    pub fn page(self, width: f64, height: f64, content: &str) -> Self {
+        self.page_with(width, height, content, |_, _| {})
+    }
+
+    /// Adds a page and lets the test change its dictionary.
+    pub fn page_with(
+        mut self,
+        width: f64,
+        height: f64,
+        content: &str,
+        change: impl FnOnce(&mut Document, &mut Dictionary),
+    ) -> Self {
+        let content = self.doc.add_object(Stream::new(Dictionary::new(), content.as_bytes().to_vec()));
+        let mut page = dictionary! {
+            "Type" => "Page", "Parent" => self.tree, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+            "Resources" => dictionary! {},
+        };
+        change(&mut self.doc, &mut page);
+        let id = self.doc.add_object(page);
+        self.pages.push(id);
+        self
+    }
+
+    /// Finishes the page tree and returns the document, for tests that change more of it.
+    pub fn finish(mut self) -> (Document, Vec<ObjectId>) {
+        let kids: Vec<Object> = self.pages.iter().map(|&p| p.into()).collect();
+        self.doc
+            .objects
+            .insert(self.tree, dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }.into());
+        for page in &self.pages {
+            let page = self.doc.get_dictionary_mut(*page).unwrap();
+            let resources = page.get_mut(b"Resources").unwrap().as_dict_mut().unwrap();
+            if !resources.has(b"Font") {
+                resources.set("Font", self.fonts.clone());
+            }
+        }
+        (self.doc, self.pages)
+    }
+
+    pub fn build(self) -> Vec<u8> {
+        bytes(self.finish().0)
+    }
+}
+
+pub fn bytes(mut doc: Document) -> Vec<u8> {
+    let mut out = vec![];
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// A page that shows one line of text in Helvetica.
+pub fn text_page(text: &str) -> String {
+    format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET")
+}
+
+/// `pages` pages that read "<name> 1", "<name> 2" and so on.
+pub fn simple(name: &str, pages: usize) -> Vec<u8> {
+    let mut b = PdfBuilder::new().font("F1", "Helvetica");
+    for n in 1..=pages {
+        b = b.page(612.0, 792.0, &text_page(&format!("{name} {n}")));
+    }
+    b.build()
+}
