@@ -1,7 +1,7 @@
 //! One window: tools on top, the page list on the left, the pages in the middle.
 
 use crate::{
-    Notice, PageView, Project, Sidebar, Tool,
+    Notice, PageView, Project, SaveHow, Sidebar, Tool,
     actions::*,
     dialogs::{self, ask, file_name, tell},
     look::{Look, SIDEBAR, TOOLBAR},
@@ -12,7 +12,9 @@ use gpui::*;
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
 };
-use pdf_core::{Document, Item, OpenError, PageId, Picture, Source, kurbo::Point};
+use pdf_core::{
+    Document, Item, OpenError, PageId, Picture, SaveOptions, Source, kurbo::Point, to_bytes_with, write_file,
+};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -33,10 +35,20 @@ pub struct Workspace {
     is_closing: bool,
     /// The list of signatures is on screen.
     pub(crate) is_signing: bool,
+    /// The question how to save a copy, while it's on screen.
+    pub asking_how: WeakEntity<SaveHow>,
     /// The save that's running, if any.
     saving: Option<Shared<Task<()>>>,
     /// It was said that saved copies don't ask for a password.
     knows_about_password: bool,
+}
+
+/// What Save means this time.
+pub(crate) enum Saving {
+    /// The same file as before, saved in the same way. A new one if there's none yet.
+    Again,
+    /// A new file.
+    As(SaveOptions),
 }
 
 /// Screenshots of the Mac's sharp displays are as large on the page as on the screen.
@@ -85,6 +97,7 @@ impl Workspace {
                 is_opening: false,
                 is_closing: false,
                 is_signing: false,
+                asking_how: WeakEntity::new_invalid(),
                 saving: None,
                 knows_about_password: false,
             }
@@ -187,16 +200,19 @@ impl Workspace {
 
     // Saving
 
-    /// Saves the document. Asks for a place if there's none yet, or if `elsewhere` is set. The task
-    /// says whether it was saved.
-    fn save(&mut self, elsewhere: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    /// Saves the document. Asks for a place if there's none yet. The task says whether it was saved.
+    pub(crate) fn save(&mut self, what: Saving, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         cx.spawn_in(window, async move |this, cx| {
             let known = this.update(cx, |w, cx| {
                 let project = w.project.read(cx);
-                let path = project.path().filter(|_| !elsewhere).map(Path::to_path_buf);
-                (!project.document().pages.is_empty()).then(|| (path, project.folder(), project.suggested_name()))
+                let (path, how) = match what {
+                    Saving::Again => (project.path().map(Path::to_path_buf), project.how().clone()),
+                    Saving::As(how) => (None, how),
+                };
+                let name = project.suggested_name(&how);
+                (!project.document().pages.is_empty()).then(|| (path, how, project.folder(), name))
             });
-            let Ok(Some((known, folder, name))) = known else { return false };
+            let Ok(Some((known, how, folder, name))) = known else { return false };
             if !may_drop_password(&this, cx).await {
                 return false;
             }
@@ -210,13 +226,13 @@ impl Workspace {
             let Ok((document, at)) = this.update(cx, |w, cx| w.project.update(cx, |p, _| p.to_save())) else {
                 return false;
             };
-            let writing = write(document, path.clone(), cx);
+            let writing = write(document, how.clone(), path.clone(), cx);
             // Closing the window waits for this.
             let (done, wait) = futures::channel::oneshot::channel::<()>();
             let _ = this.update(cx, |w, cx| w.saving = Some(cx.background_spawn(async { _ = wait.await }).shared()));
             let is_saved = writing.await;
             if is_saved {
-                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(at, path, cx)));
+                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(at, path, how, cx)));
             }
             drop(done);
             is_saved
@@ -234,7 +250,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if may_drop_password(&this, cx).await
                 && let Some(path) = dialogs::save_where(&folder, &name, cx).await
-                && write(document, path.clone(), cx).await
+                && write(document, SaveOptions::default(), path.clone(), cx).await
             {
                 // Nothing else in the window changes, so say it.
                 let text = SharedString::from(format!("Saved “{}”", file_name(&path)));
@@ -279,7 +295,7 @@ impl Workspace {
                 let answers =
                     [PromptButton::ok("Save"), PromptButton::new("Don't save"), PromptButton::cancel("Cancel")];
                 match ask(PromptLevel::Warning, &text, "", &answers, cx).await {
-                    Some(0) => match this.update_in(cx, |w, window, cx| w.save(false, window, cx)) {
+                    Some(0) => match this.update_in(cx, |w, window, cx| w.save(Saving::Again, window, cx)) {
                         Ok(saving) => saving.await,
                         Err(_) => false,
                     },
@@ -347,6 +363,10 @@ impl Workspace {
             Button::new("fit").ghost().small().w(px(56.)).label(format!("{:.0}%", zoom * 100.)).tooltip("Fit width");
         let (label, is_off) = if project.path().is_some() { ("Save", is_saved) } else { ("Save as…", false) };
         let save = Button::new("save").primary().small().label(label).disabled(is_off);
+        let save = save.on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
+        let more = DropdownButton::new("save-more").primary().small().button(save).dropdown_menu(|menu, _, _| {
+            menu.menu("Save as…", Box::new(SaveAs)).menu("Smaller file…", Box::new(SaveSmaller))
+        });
         TitleBar::new().h(TOOLBAR).pl(LEFT).child(
             div()
                 .flex_1()
@@ -363,7 +383,7 @@ impl Workspace {
                 .child(fit.on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomToFit), cx)))
                 .child(zoom_button("zoom-in", IconName::Plus, Box::new(ZoomIn)))
                 .child(div().w_2())
-                .child(save.on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx))),
+                .child(more),
         )
     }
 
@@ -415,8 +435,11 @@ impl Render for Workspace {
             .flex_col()
             .text_color(Look::of(cx).text)
             .on_action(cx.listener(|w, _: &AddPdf, window, cx| w.choose_files(window, cx)))
-            .on_action(cx.listener(|w, _: &Save, window, cx| w.save(false, window, cx).detach()))
-            .on_action(cx.listener(|w, _: &SaveAs, window, cx| w.save(true, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &Save, window, cx| w.save(Saving::Again, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &SaveAs, window, cx| {
+                w.save(Saving::As(SaveOptions::default()), window, cx).detach();
+            }))
+            .on_action(cx.listener(|w, _: &SaveSmaller, window, cx| w.save_smaller(window, cx)))
             .on_action(cx.listener(|w, _: &SaveSelectedPages, window, cx| w.save_selected(window, cx)))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
                 if w.close_or_ask(window, cx) {
@@ -625,10 +648,10 @@ async fn may_drop_password(this: &WeakEntity<Workspace>, cx: &mut AsyncWindowCon
 }
 
 /// Writes a file in the background. Says so if that fails.
-fn write(document: Document, path: PathBuf, cx: &mut AsyncWindowContext) -> Task<bool> {
+fn write(document: Document, how: SaveOptions, path: PathBuf, cx: &mut AsyncWindowContext) -> Task<bool> {
     let writing = cx.background_spawn({
         let path = path.clone();
-        async move { pdf_core::save(&document, &path) }
+        async move { write_file(&path, &to_bytes_with(&document, &how)?) }
     });
     cx.spawn(async move |cx| match writing.await {
         Ok(()) => {

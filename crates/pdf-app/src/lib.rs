@@ -10,6 +10,7 @@ mod mac;
 mod page_view;
 mod project;
 mod raster;
+mod save_how;
 mod shapes;
 mod sidebar;
 mod sign;
@@ -23,6 +24,7 @@ pub use kept::keep_in;
 pub use look::match_controls;
 pub use page_view::{PageView, Tool};
 pub use project::Project;
+pub use save_how::SaveHow;
 pub use sidebar::Sidebar;
 pub use workspace::Workspace;
 

@@ -10,9 +10,10 @@ A fast PDF editor for the Mac, written in Rust. Everything happens on your own c
 - **Images:** drop a PNG or JPEG onto a page, or pick "Image". Move it, and drag a corner to resize it.
 - **Sign:** draw your signature or import a photo of it, which loses its paper. It's kept on your Mac for the next time.
 - **Highlight and draw:** drag over words to mark them (H), or draw by hand (D), in the colours and thickness you like.
+- **Make a file smaller:** click the arrow beside the save button. There are three levels, and you see the size of each before you save. Only pictures change.
 - Undo and redo for everything.
 
-Smaller files and passwords come next. The [design](docs/superpowers/specs/2026-12-27-pdf-editor-design.md) has the details.
+Passwords come next. The [design](docs/superpowers/specs/2026-12-27-pdf-editor-design.md) has the details.
 
 ## Build it
 

@@ -2,7 +2,7 @@
 
 use crate::raster::Rasters;
 use gpui::*;
-use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, Source, Swap};
+use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, SaveOptions, Shrink, Source, Swap};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -28,6 +28,8 @@ pub struct Project {
     anchor: Option<PageId>,
     /// The file that Save writes to. It's unknown until the first save.
     path: Option<PathBuf>,
+    /// How it was saved there.
+    how: SaveOptions,
     /// The number of the last step that was asked for.
     last_step: u64,
     /// Fonts that took the place of others, once you know about it.
@@ -262,15 +264,20 @@ impl Project {
         self.path.as_deref()
     }
 
+    /// How it was saved the last time, so that saving again doesn't change that.
+    pub fn how(&self) -> &SaveOptions {
+        &self.how
+    }
+
     /// The document as it is now, and what to give [`Self::saved`] once it's written.
     pub fn to_save(&mut self) -> (Document, Checkpoint) {
         let at = self.history.checkpoint();
         (self.document().clone(), at)
     }
 
-    pub fn saved(&mut self, at: Checkpoint, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn saved(&mut self, at: Checkpoint, path: PathBuf, how: SaveOptions, cx: &mut Context<Self>) {
         self.history.mark_saved(at);
-        self.path = Some(path);
+        (self.path, self.how) = (Some(path), how);
         cx.notify();
     }
 
@@ -295,10 +302,14 @@ impl Project {
     }
 
     /// A name for the whole document that no file in that folder has yet.
-    pub fn suggested_name(&self) -> String {
+    pub fn suggested_name(&self, how: &SaveOptions) -> String {
         let pages = &self.document().pages;
         let several = pages.iter().any(|p| !Arc::ptr_eq(&p.source, &pages[0].source));
-        let what = if several { "merged" } else { "edited" };
+        let what = match how.shrink {
+            Shrink::None if several => "merged",
+            Shrink::None => "edited",
+            _ => "smaller",
+        };
         let (mut stem, folder) = (self.stem(), self.folder());
         loop {
             stem = next_name(&stem, what);
