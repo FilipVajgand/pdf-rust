@@ -108,6 +108,12 @@ fn bar_changes_the_whole_box_without_a_selection() {
     // The keyboard is back in the text.
     s.type_text("!");
     assert_eq!(s.lines(0)[0], "Boarding! at 14");
+    // Also after a click on something else, with the field still open.
+    s.click(bar("size"));
+    s.click(bar("right"));
+    s.type_text("!");
+    assert_eq!(s.lines(0)[0], "Boarding!! at 14");
+    s.keys("backspace");
     s.keys("cmd-i");
     assert_eq!(fonts_of(&mut s, "Boarding!"), ["Helvetica-Oblique"]);
 }

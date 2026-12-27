@@ -379,6 +379,11 @@ fn a_box_is_at_least_one_letter_wide() {
     assert_eq!(s.lines(0).concat(), "Gate14");
     assert!(s.lines(0).len() > 3, "{:?}", s.lines(0));
     assert!(is_near(s.handle(false).x, left.x, 1.));
+    // The same from the other side: the box doesn't get pushed away.
+    s.keys("cmd-z");
+    let (left, right) = (s.handle(false), s.handle(true));
+    s.drag(left, right + point(px(60.), px(0.)));
+    assert!(s.handle(false).x < right.x && is_near(s.handle(true).x, right.x, 8.), "{:?} {right:?}", s.handle(true));
 }
 
 #[test]
@@ -757,8 +762,12 @@ fn the_view_stays_put_while_the_mouse_is_down() {
 
 #[test]
 fn the_bar_does_not_cover_the_caret() {
-    let mut s = Screen::new(&[page(&(at(50., 288., "Gate 14") + &at(50., 150., "Seat 7A")))]);
+    // Two pages, so that they don't have room to spare above them.
+    let b = PdfBuilder::new().font("F1", "Helvetica");
+    let b = b.page(400., 300., &(at(50., 288., "Gate 14") + &at(50., 150., "Seat 7A"))).page(400., 300., "");
+    let mut s = Screen::new(&[file("two.pdf", &b.build())]);
     let below = s.pages().top() + px(40.);
+    assert!(s.find(0, "Gate").top() < below);
     s.click_after("Gate");
     assert!(s.caret().top() > below, "{:?}", s.caret());
     // Also further down the page.
