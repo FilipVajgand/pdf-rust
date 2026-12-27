@@ -11,8 +11,8 @@ use std::ops::Range;
 /// How much the spaces of a stretched paragraph may shrink to keep a word on its line.
 const SQUEEZE: f64 = 0.2;
 /// How far letters reach above and below their line, in font sizes.
-const ABOVE: f64 = 0.8;
-const BELOW: f64 = 0.25;
+pub(crate) const ABOVE: f64 = 0.8;
+pub(crate) const BELOW: f64 = 0.25;
 /// Nobody sees a letter move by less than this many points.
 const SAME: f64 = 5e-4;
 

@@ -133,6 +133,22 @@ impl PdfFont {
     }
 }
 
+impl PdfFont {
+    /// What the font and its bold and italic versions are called together.
+    pub(crate) fn family(&self) -> String {
+        if let Some(face) = installed().by_exact_name(&self.name) {
+            return installed().face(face).family.clone();
+        }
+        const LOOKS: [&str; 9] = ["Bold", "Italic", "Oblique", "It", "Obl", "Semi", "Semibold", "Demi", "Demibold"];
+        let title = self.title();
+        let mut words: Vec<&str> = title.split(' ').collect();
+        while words.len() > 1 && words.last().is_some_and(|last| LOOKS.contains(last)) {
+            words.pop();
+        }
+        words.join(" ")
+    }
+}
+
 /// A font's name without the leftovers of the programs that wrote it.
 fn plain_name(name: &str) -> &str {
     let name = without_subset_tag(name);

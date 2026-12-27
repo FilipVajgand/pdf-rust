@@ -124,6 +124,11 @@ impl InstalledFonts {
         self.closest(&self.by_family[&key], weight_from(&style, bold), italic || is_italic(&style))
     }
 
+    /// The font of a family that comes closest to a look.
+    pub(super) fn in_family(&self, name: &str, bold: bool, italic: bool) -> Option<FaceId> {
+        self.closest(self.family(name), if bold { 700 } else { 400 }, italic)
+    }
+
     fn closest(&self, faces: &[FaceId], weight: u16, italic: bool) -> Option<FaceId> {
         faces.iter().copied().min_by_key(|&id| {
             let f = self.face(id);

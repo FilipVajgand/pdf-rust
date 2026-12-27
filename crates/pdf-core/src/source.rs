@@ -1,6 +1,6 @@
 //! Opening PDF files.
 
-use crate::PageText;
+use crate::{PageBox, PageText};
 use hayro::hayro_syntax::Pdf;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use std::{
@@ -28,6 +28,8 @@ pub struct Source {
     pub signed: bool,
     /// The text of each page, once somebody asked for it.
     pub(crate) texts: Vec<OnceLock<Arc<PageText>>>,
+    /// The text boxes of each page as they are in the file.
+    pub(crate) boxes: Vec<OnceLock<Vec<PageBox>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +109,9 @@ impl Source {
         let pdf = pdf.ok_or_else(|| OpenError::Unreadable("its pages are damaged".into()))?;
         let signed = doc.objects.values().any(is_filled_signature);
         let texts = page_ids.iter().map(|_| OnceLock::new()).collect();
-        Ok(Self { name: name.into(), path: None, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts })
+        let boxes = page_ids.iter().map(|_| OnceLock::new()).collect();
+        let (name, path) = (name.into(), None);
+        Ok(Self { name, path, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts, boxes })
     }
 }
 

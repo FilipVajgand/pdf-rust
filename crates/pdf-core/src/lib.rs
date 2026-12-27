@@ -1,6 +1,8 @@
 //! Everything the PDF editor does that isn't a window: open, draw, edit, save.
 
 mod blocks;
+mod boxes;
+mod caret;
 pub mod content;
 mod delta;
 mod document;
@@ -15,6 +17,8 @@ mod source;
 mod textbox;
 
 pub use blocks::{Align, Block, BlockLine};
+pub use boxes::PageBox;
+pub use caret::Caret;
 pub use delta::{Delta, Edit, EditError};
 pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
@@ -22,7 +26,7 @@ pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
 pub use fonts::{
     embed::Embedded,
     may_embed,
-    page::{PageFonts, Swap},
+    page::{Look, PageFonts, Swap},
     pdf::{Code, PdfFont},
 };
 pub use hayro::vello_cpu::kurbo;

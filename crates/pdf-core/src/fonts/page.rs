@@ -23,6 +23,13 @@ pub struct PageFonts {
     text: Arc<PageText>,
 }
 
+/// Whether a font is bold, and whether it's italic.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// A character needed another font.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Swap {
@@ -148,12 +155,7 @@ impl PageFonts {
 
     /// The installed font that comes closest to this one and has all of these characters.
     pub fn closest(&self, font: FontUse, needed: &[&str]) -> Option<FaceId> {
-        let like = self.wanted(font);
-        let known = match font {
-            FontUse::Pdf(font) => &self.text.fonts[font].ranked,
-            FontUse::Installed(face) => &installed().face(face).ranked,
-        };
-        choose(known.get_or_init(|| ranked(&like)), &like, needed)
+        choose(self.ranked(font), &self.wanted(font), needed)
     }
 
     /// What this font looks like.
@@ -189,6 +191,148 @@ impl PageFonts {
                 }
             }
         }
+    }
+
+    pub fn look(&self, font: FontUse) -> Look {
+        let (bold, italic) = match font {
+            FontUse::Pdf(font) => (self.text.fonts[font].bold, self.text.fonts[font].italic),
+            FontUse::Installed(face) => (installed().face(face).is_bold(), installed().face(face).italic),
+        };
+        Look { bold, italic }
+    }
+
+    /// What a font and its bold and italic versions are called together, such as "Georgia".
+    pub fn family(&self, font: FontUse) -> String {
+        match font {
+            FontUse::Pdf(font) => self.text.fonts[font].family(),
+            FontUse::Installed(face) => installed().face(face).family.clone(),
+        }
+    }
+
+    /// The families that this page uses.
+    pub fn families(&self) -> Vec<String> {
+        let mut names: Vec<String> = (0..self.text.fonts.len()).map(|i| self.family(FontUse::Pdf(i))).collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup();
+        names
+    }
+
+    /// Makes text bold or italic, or takes that away. Text that no font has like that stays as it is.
+    pub fn set_look(
+        &self,
+        b: &mut TextBox,
+        range: Range<usize>,
+        bold: Option<bool>,
+        italic: Option<bool>,
+    ) -> Vec<Swap> {
+        let choose = |b: &TextBox, font, was, needed: &[&str]| {
+            let now = self.look(font);
+            let look = Look { bold: bold.unwrap_or(now.bold), italic: italic.unwrap_or(now.italic) };
+            if now == look { Some(font) } else { self.find(b, &self.family(font), look, Some(font), was, needed) }
+        };
+        self.change_fonts(b, range, choose)
+    }
+
+    /// Writes text in another family, but just as bold and italic as it is.
+    pub fn set_family(&self, b: &mut TextBox, range: Range<usize>, family: &str) -> Vec<Swap> {
+        let choose = |b: &TextBox, font, was, needed: &[&str]| {
+            let look = self.look(font);
+            self.find(b, family, look, None, was, needed).or_else(|| {
+                let face = installed().in_family(family, look.bold, look.italic)?;
+                Some(FontUse::Installed(face)).filter(|&f| self.can_write(f, "a") || self.writes_all(f, needed))
+            })
+        };
+        self.change_fonts(b, range, choose)
+    }
+
+    /// Gives characters another font. `choose` gets the font they have now, the one they had in the file, and
+    /// all characters with that font.
+    fn change_fonts(
+        &self,
+        b: &mut TextBox,
+        range: Range<usize>,
+        choose: impl Fn(&TextBox, FontUse, Option<FontUse>, &[&str]) -> Option<FontUse>,
+    ) -> Vec<Swap> {
+        let font = |b: &TextBox, i: usize| b.styles[b.chars[i].style].font;
+        let was = |b: &TextBox, i: usize| b.chars[i].was.map(|was| b.styles[was.style].font);
+        let mut known: Vec<((FontUse, Option<FontUse>), Option<FontUse>)> = vec![];
+        for i in range.clone() {
+            let key = (font(b, i), was(b, i));
+            if known.iter().all(|k| k.0 != key) {
+                let mine = range.clone().filter(|&i| font(b, i) == key.0).map(|i| b.chars[i].text.as_str());
+                let mut needed: Vec<&str> = mine.filter(|t| !is_gap(t) && *t != UNREADABLE).collect();
+                needed.sort_unstable();
+                needed.dedup();
+                known.push((key, choose(b, key.0, key.1, &needed)));
+            }
+        }
+        if b.chars.is_empty() {
+            let now = b.styles[b.style].font;
+            if let Some(new) = choose(b, now, None, &[]) {
+                b.restyle(0..0, |s| s.font = new);
+            }
+        }
+        let new = |b: &TextBox, i: usize| known.iter().find(|k| k.0 == (font(b, i), was(b, i))).and_then(|k| k.1);
+        let fonts: Vec<Option<FontUse>> = range.clone().map(|i| new(b, i)).collect();
+        let mut start = range.start;
+        for same in fonts.chunk_by(|a, b| a == b) {
+            if let Some(font) = same[0] {
+                b.restyle(start..start + same.len(), |s| s.font = font);
+            }
+            start += same.len();
+        }
+        self.settle(b)
+    }
+
+    /// A font of a family that has this look. If `now` is given, a font that only looks alike is fine too.
+    fn find(
+        &self,
+        b: &TextBox,
+        family: &str,
+        look: Look,
+        now: Option<FontUse>,
+        was: Option<FontUse>,
+        needed: &[&str],
+    ) -> Option<FontUse> {
+        // A font that isn't on this Mac may have been replaced by one that looks alike. This is the way back.
+        let stands_in = |font: FontUse| {
+            let twin = || self.closest(font, needed).map(|face| installed().face(face).family.clone());
+            now.is_some_and(|now| matches!(now, FontUse::Installed(_))) && twin().is_some_and(|name| name == family)
+        };
+        let has_look = |font: &FontUse| self.look(*font) == look;
+        let is_same = |font: &FontUse| self.family(*font) == family;
+        // The text's own fonts are good even if they lack a letter: `settle` finds another one for its word.
+        let own = b.styles.iter().map(|s| s.font).filter(|f| matches!(f, FontUse::Pdf(_)));
+        let own = || was.into_iter().chain(own.clone()).filter(has_look);
+        if let Some(font) = own().find(is_same).or_else(|| own().find(|&font| stands_in(font))) {
+            return Some(font);
+        }
+        let writes_all = |font: &FontUse| self.writes_all(*font, needed);
+        let on_page = (0..self.text.fonts.len()).filter(|&i| !self.text.fonts[i].vertical).map(FontUse::Pdf);
+        if let Some(font) = on_page.filter(has_look).filter(is_same).find(writes_all) {
+            return Some(font);
+        }
+        let in_family = |name: &str| {
+            let face = installed().in_family(name, look.bold, look.italic).map(FontUse::Installed);
+            face.filter(has_look).filter(writes_all)
+        };
+        in_family(family).or_else(|| {
+            let alike = self.ranked(now?);
+            alike.iter().find_map(|&face| in_family(&installed().face(face).family))
+        })
+    }
+
+    fn writes_all(&self, font: FontUse, needed: &[&str]) -> bool {
+        needed.iter().all(|text| self.can_write(font, text))
+    }
+
+    /// The installed fonts that look most like this one, best first.
+    fn ranked(&self, font: FontUse) -> &[FaceId] {
+        let known = match font {
+            FontUse::Pdf(font) => &self.text.fonts[font].ranked,
+            FontUse::Installed(face) => &installed().face(face).ranked,
+        };
+        known.get_or_init(|| ranked(&self.wanted(font)))
     }
 
     /// The name of a font that people know.

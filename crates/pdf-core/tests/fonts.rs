@@ -441,6 +441,129 @@ fn new_boxes_use_installed_fonts() {
     assert_eq!(swaps[0].to_string(), "“☎你好” isn't in Arial, so that word uses Arial Unicode MS.");
 }
 
+/// The PostScript names or "file" for each piece of text, and whether it's really bold and italic.
+fn look(f: &PageFonts, b: &TextBox, word: &str) -> (String, bool, bool) {
+    let start = b.text_of(0..b.chars.len()).find(word).unwrap();
+    let i = b.text()[..start].chars().count();
+    let look = f.look(b.font(i));
+    let end = i + word.chars().count();
+    assert!((i..end).all(|n| b.font(n) == b.font(i)), "{word:?} has several fonts");
+    let name = written_with(b).into_iter().find(|(text, _)| text.contains(word)).map(|(_, font)| font);
+    (name.unwrap_or_else(|| "file".into()), look.bold, look.italic)
+}
+
+fn whole(b: &TextBox) -> std::ops::Range<usize> {
+    0..b.chars.len()
+}
+
+#[test]
+fn bold_is_the_files_own_if_it_has_one() {
+    let content = "BT /F1 12 Tf 20 100 Td (Some plain words) Tj ET BT /F2 12 Tf 20 60 Td (Bold) Tj ET";
+    let two = PdfBuilder::new().font("F1", "Helvetica").font("F2", "Helvetica-Bold");
+    let f = built(two.page(300.0, 200.0, content));
+    let mut b = boxed(f.text(), "Some");
+    assert_eq!(f.set_look(&mut b, 5..10, Some(true), None), []);
+    assert_eq!(f.text().fonts[index(b.font(5))].name, "Helvetica-Bold");
+    assert_eq!((b.font(4), b.font(10)), (b.font(0), b.font(0)));
+    assert!(f.look(b.font(5)).bold && !f.look(b.font(4)).bold);
+}
+
+#[test]
+fn bold_comes_from_the_same_family() {
+    // The bold letters that are in this file aren't enough for these words.
+    let f = sample("chrome-letter.pdf");
+    let mut b = boxed(f.text(), "Signed on 1");
+    f.set_look(&mut b, 10..20, Some(true), None);
+    assert_eq!(written_with(&b)[1], ("1 December".into(), "Georgia-Bold".into()));
+    f.set_look(&mut b, 0..15, None, Some(true));
+    assert_eq!(look(&f, &b, "Signed"), ("Georgia-Italic".into(), false, true));
+    assert_eq!(b.font(10), face("Georgia-BoldItalic"));
+    assert_eq!(b.font(19), face("Georgia-Bold"));
+}
+
+#[test]
+fn bold_and_back_is_what_was_there() {
+    let sources = [
+        (sample("chrome-letter.pdf"), "Signed on 1"),
+        (sample("chrome-ticket.pdf"), "€ 153.40"),
+        (sample("macos-invoice.pdf"), "Invoice"),
+        (renamed_font("Unobtainium", "Avenir-Book"), "Hand"),
+        (unknown_font("Unobtainium-Bold", 34, "Georgia-Bold"), "Total"),
+    ];
+    for (f, start) in sources {
+        let before = boxed(f.text(), start);
+        let mut b = before.clone();
+        let bold = f.look(b.font(0)).bold;
+        f.set_look(&mut b, whole(&before), Some(!bold), Some(true));
+        assert!(whole(&b).all(|i| b.original(i).is_none()), "{start}");
+        assert_eq!((f.look(b.font(0)).bold, f.look(b.font(0)).italic), (!bold, true), "{start}");
+        f.set_look(&mut b, whole(&before), Some(bold), Some(false));
+        assert!(whole(&b).all(|i| b.original(i).is_some()), "{start}");
+        assert_eq!(layout(&b, &f), layout(&before, &f));
+    }
+}
+
+#[test]
+fn text_with_new_letters_goes_back_to_its_font_too() {
+    let f = sample("chrome-letter.pdf");
+    let mut b = boxed(f.text(), "Signed on 1");
+    change(&f, &mut b, "1 D", "19 D");
+    let before = written_with(&b);
+    f.set_look(&mut b, 0..14, Some(true), None);
+    f.set_look(&mut b, 0..14, Some(false), None);
+    assert_eq!(written_with(&b), before);
+}
+
+#[test]
+fn a_family_without_that_look_gets_another_one() {
+    let f = sample("chrome-letter.pdf");
+    let mut b = boxed(f.text(), "Signed on 1");
+    f.set_family(&mut b, 0..6, "Monaco");
+    assert_eq!(b.font(0), face("Monaco"));
+    f.set_look(&mut b, 0..6, Some(true), None);
+    let FontUse::Installed(bold) = b.font(0) else { panic!("it's in the file") };
+    assert!(installed().face(bold).is_bold() && installed().face(bold).mono);
+    // There are no Chinese italics.
+    let mut b = boxed(f.text(), "Signed on 1");
+    f.type_in(&mut b, 0..6, "你", None);
+    let before = b.clone();
+    f.set_look(&mut b, 0..1, None, Some(true));
+    assert_eq!(b.font(0), before.font(0));
+}
+
+#[test]
+fn another_family_keeps_the_look() {
+    let f = sample("chrome-ticket.pdf");
+    let mut b = boxed(f.text(), "14C");
+    f.set_family(&mut b, 0..3, "Georgia");
+    assert_eq!(b.font(0), face("Georgia-Bold"));
+    // The family of the text around it is the one in the file.
+    f.set_family(&mut b, 0..3, "Arial");
+    assert!(whole(&b).all(|i| b.original(i).is_some()));
+    // An empty box remembers it for what's typed next.
+    let mut b = TextBox::new(Affine::IDENTITY, Style { font: face("Georgia"), ..b.styles[0].clone() }, None);
+    f.set_look(&mut b, 0..0, Some(true), None);
+    f.type_in(&mut b, 0..0, "New", None);
+    assert_eq!(b.font(0), face("Georgia-Bold"));
+}
+
+#[test]
+fn families_have_plain_names() {
+    let families = |f: PageFonts| f.families();
+    assert_eq!(families(sample("chrome-ticket.pdf")), ["Arial"]);
+    assert_eq!(families(sample("chrome-letter.pdf")), ["Georgia", "Helvetica Neue"]);
+    assert_eq!(families(sample("macos-invoice.pdf")), ["Georgia"]);
+    for (name, family) in [
+        ("SourceSansPro-SemiboldIt", "Source Sans Pro"),
+        ("Unobtainium,BoldItalic", "Unobtainium"),
+        ("Unobtainium-Light", "Unobtainium Light"),
+        ("HelveticaNeue-Light", "Helvetica Neue"),
+        ("Bold", "Bold"),
+    ] {
+        assert_eq!(families(unknown_font(name, 32, "Georgia")), [family], "{name}");
+    }
+}
+
 /// Every letter that can be edited can also be typed again and is then just as wide.
 #[test]
 fn real_files_have_codes_for_their_letters() {
