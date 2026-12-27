@@ -1,8 +1,11 @@
 //! Opening PDF files.
 
+mod repair;
+
 use crate::{PageBox, PageText, Picture};
-use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
+use repair::Missing;
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -86,24 +89,26 @@ impl Source {
         if Picture::is_picture(&bytes) {
             return Err(OpenError::Picture);
         }
-        // Files that only need the empty password come out of this already decrypted.
-        let mut doc = Document::load_mem(&bytes)?;
-        let had_password = doc.is_encrypted();
-        let mut is_owner = false;
-        if had_password {
-            let password = password.ok_or(OpenError::NeedsPassword)?;
-            is_owner = doc.authenticate_owner_password(password).is_ok();
-            doc = Document::load_mem_with_options(&bytes, LoadOptions::with_password(password))?;
+        let mut bytes = Arc::new(bytes);
+        let Loaded { mut doc, had_password, restricted } = match Loaded::read(&bytes, password) {
+            Err(OpenError::Unreadable(why)) => Loaded::search(&bytes, password, OpenError::Unreadable(why))?,
+            loaded => loaded?,
+        };
+        let missing = repair::missing(&doc);
+        let mut is_changed = doc.was_encrypted() || missing == Missing::Deleted;
+        if missing == Missing::Lost {
+            // The drawing engine often finds what's missing.
+            let pdf = Pdf::new_with_password(bytes.clone(), password.unwrap_or_default());
+            let found = pdf.ok().map(|pdf| repair::as_drawn(&pdf, Some(&doc.trailer)));
+            if let Some(found) = found.filter(|found| found.page_iter().next().is_some()) {
+                (doc, is_changed) = (found, true);
+            }
         }
-        let may_change = |p: Permissions| p.contains(Permissions::MODIFIABLE);
-        let restricted = !is_owner && doc.encryption_state.as_ref().is_some_and(|s| !may_change(s.permissions()));
-
         let page_ids: Vec<ObjectId> = doc.page_iter().collect();
         if page_ids.is_empty() {
             return Err(OpenError::Unreadable("it has no pages".into()));
         }
-        let mut bytes = Arc::new(bytes);
-        if shorten_patterns(&mut doc) || doc.was_encrypted() {
+        if shorten_patterns(&mut doc) || is_changed {
             bytes = Arc::new(rewrite(&mut doc)?);
         }
         let mut pdf = Pdf::new(bytes.clone()).ok().filter(|p| p.pages().len() == page_ids.len());
@@ -118,6 +123,43 @@ impl Source {
         let boxes = page_ids.iter().map(|_| OnceLock::new()).collect();
         let (name, path) = (name.into(), None);
         Ok(Self { name, path, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts, boxes })
+    }
+}
+
+struct Loaded {
+    doc: Document,
+    had_password: bool,
+    restricted: bool,
+}
+
+impl Loaded {
+    fn read(bytes: &[u8], password: Option<&str>) -> Result<Self, OpenError> {
+        // Files that only need the empty password come out of this already decrypted.
+        let mut doc = Document::load_mem(bytes)?;
+        let had_password = doc.is_encrypted();
+        let mut is_owner = false;
+        if had_password {
+            let password = password.ok_or(OpenError::NeedsPassword)?;
+            is_owner = doc.authenticate_owner_password(password).is_ok();
+            doc = Document::load_mem_with_options(bytes, LoadOptions::with_password(password))?;
+        }
+        let may_change = |p: Permissions| p.contains(Permissions::MODIFIABLE);
+        let restricted = !is_owner && doc.encryption_state.as_ref().is_some_and(|s| !may_change(s.permissions()));
+        Ok(Self { doc, had_password, restricted })
+    }
+
+    /// The same for a file that's too damaged for that. The drawing engine can often still show it.
+    fn search(bytes: &Arc<Vec<u8>>, password: Option<&str>, why: OpenError) -> Result<Self, OpenError> {
+        let is_locked = |e| matches!(e, LoadPdfError::Decryption(DecryptionError::PasswordProtected));
+        let (pdf, had_password) = match Pdf::new(bytes.clone()) {
+            Err(e) if is_locked(e) => {
+                let password = password.ok_or(OpenError::NeedsPassword)?;
+                let pdf = Pdf::new_with_password(bytes.clone(), password);
+                (pdf.map_err(|e| if is_locked(e) { OpenError::WrongPassword } else { why.clone() }), true)
+            }
+            pdf => (pdf.map_err(|_| why.clone()), false),
+        };
+        Ok(Self { doc: repair::as_drawn(&pdf?, None), had_password, restricted: false })
     }
 }
 

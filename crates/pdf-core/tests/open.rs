@@ -1,8 +1,8 @@
 mod common;
 
-use common::{PdfBuilder, bytes, simple, text_page};
+use common::{PdfBuilder, bytes, open, simple, text_page};
 use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions, Stream, StringFormat, dictionary};
-use pdf_core::{OpenError, Source};
+use pdf_core::{Document, OpenError, Page, Source, draw, to_bytes};
 
 fn locked(owner: &str, user: &str, permissions: Permissions) -> Vec<u8> {
     let (mut doc, _) = PdfBuilder::new().font("F1", "Helvetica").page(612.0, 792.0, &text_page("Secret")).finish();
@@ -52,6 +52,138 @@ fn notices_restricted_files() {
     assert!(!s.restricted);
     let s = Source::from_bytes("a.pdf", locked("owner", "user", no_changes), Some("user")).unwrap();
     assert!(s.restricted);
+}
+
+/// Puts something into a file, right before some of its text. Everything after that isn't where the file says.
+fn shifted(file: &[u8], before: &str, new: &[u8]) -> Vec<u8> {
+    let at = file.windows(before.len()).position(|w| w == before.as_bytes()).unwrap();
+    [&file[..at], new, &file[at..]].concat()
+}
+
+fn look(page: &Page) -> Vec<u8> {
+    draw(page, 0.5, None).unwrap().bgra
+}
+
+fn assert_saved_as_shown(source: std::sync::Arc<Source>, original: &Document) {
+    let mut d = Document::default();
+    d.insert(0, &source);
+    let saved = open(to_bytes(&d).unwrap());
+    assert_eq!((d.pages.len(), saved.pages.len()), (original.pages.len(), original.pages.len()));
+    for ((shown, saved), original) in d.pages.iter().zip(&saved.pages).zip(&original.pages) {
+        assert!(look(shown) == look(original), "it doesn't look the same");
+        assert!(look(saved) == look(shown), "it doesn't look the same when it's saved");
+    }
+}
+
+#[test]
+fn what_a_damaged_file_shows_is_saved() {
+    let file = simple("Ticket", 3);
+    let original = open(file.clone());
+    // Something was added at the start, in the middle or near the end.
+    for before in ["1 0 obj", "3 0 obj", "/Contents", "endstream", "xref"] {
+        for by in [1, 2, 5, 9, 30, 2000] {
+            let damaged = shifted(&file, before, &vec![b' '; by]);
+            println!("{by} spaces before {before}");
+            assert_saved_as_shown(Source::from_bytes("a.pdf", damaged, None).unwrap(), &original);
+        }
+    }
+    // The list of pages leads nowhere.
+    let one = simple("Ticket", 1);
+    let mut lost = one.clone();
+    let at = one.windows(7).position(|w| w == b"[5 0 R]").unwrap();
+    lost[at + 1] = b'9';
+    assert_saved_as_shown(Source::from_bytes("a.pdf", lost, None).unwrap(), &open(one));
+    // A byte is wrong: the length of a page's text has another name, and another object has a page's number.
+    let end = file.windows(4).rposition(|w| w == b"xref").unwrap() - "start".len();
+    let last = file.windows(6).rposition(|w| w == b" 0 obj").unwrap();
+    for (old, new, near) in [("/Length", "/Le?gth", 0), ("10 0 obj", " 5 0 obj", last - "10".len())] {
+        let mut damaged = file.clone();
+        let at = near + file[near..].windows(old.len()).position(|w| w == old.as_bytes()).unwrap();
+        damaged[at..at + old.len()].copy_from_slice(new.as_bytes());
+        println!("{new:?} instead of {old:?}");
+        assert_saved_as_shown(Source::from_bytes("a.pdf", damaged, None).unwrap(), &original);
+    }
+    // Or the list of objects is gone.
+    assert_saved_as_shown(Source::from_bytes("a.pdf", file[..end].to_vec(), None).unwrap(), &original);
+}
+
+#[test]
+fn a_damaged_file_with_a_password_opens() {
+    for (user, password) in [("", None), ("user", Some("user"))] {
+        let file = locked("owner", user, Permissions::all());
+        let original = Source::from_bytes("a.pdf", file.clone(), password).unwrap();
+        let mut d = Document::default();
+        d.insert(0, &original);
+        // A bit is damaged, or so much that only the drawing engine can read it.
+        let mut without_start = file.clone();
+        without_start[..5].copy_from_slice(b"?????");
+        for damaged in [shifted(&file, "2 0 obj", b"%moved\n"), shifted(&file, "endstream", b" "), without_start] {
+            let open = |password| Source::from_bytes("a.pdf", damaged.clone(), password);
+            let source = open(password).unwrap();
+            assert_eq!(source.had_password, password.is_some());
+            assert_saved_as_shown(source, &d);
+            if password.is_some() {
+                assert_eq!(open(None).err(), Some(OpenError::NeedsPassword));
+                assert_eq!(open(Some("nope")).err(), Some(OpenError::WrongPassword));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_file_keeps_its_settings_and_its_title() {
+    // The size, the font and how the pages are turned are only written down once, for all pages.
+    let builder = PdfBuilder::new().font("F1", "Helvetica");
+    let builder =
+        (1..=3).fold(builder, |b, n| b.page(300.0, 200.0, &format!("BT /F1 20 Tf 20 100 Td (Page {n}) Tj ET")));
+    let (mut doc, pages) = builder.finish();
+    let tree = doc.get_dictionary(pages[0]).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    for key in ["MediaBox", "Resources"] {
+        let values = pages.iter().map(|page| doc.get_dictionary_mut(*page).unwrap().remove(key.as_bytes()));
+        let value = values.last().flatten().unwrap();
+        doc.get_dictionary_mut(tree).unwrap().set(key, value);
+    }
+    doc.get_dictionary_mut(tree).unwrap().set("Rotate", 90);
+    let info = doc.add_object(dictionary! { "Title" => Object::string_literal("My trip") });
+    doc.trailer.set("Info", info);
+    let file = bytes(doc);
+    let source = Source::from_bytes("a.pdf", shifted(&file, "endstream", b" "), None).unwrap();
+    let mut d = Document::default();
+    d.insert(0, &source);
+    assert_eq!(d.pages[0].size(), (200.0, 300.0));
+    let saved = lopdf::Document::load_mem(&to_bytes(&d).unwrap()).unwrap();
+    let info = saved.get_dictionary(saved.trailer.get(b"Info").unwrap().as_reference().unwrap()).unwrap();
+    assert_eq!(info.get(b"Title").unwrap().as_str().unwrap(), b"My trip");
+    assert_saved_as_shown(source, &open(file));
+}
+
+#[test]
+fn what_was_deleted_doesnt_come_back() {
+    let content = "0 0 1 rg 0 0 50 50 re f";
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Annots[5 0 R]>>".into(),
+        format!("<</Length {}>>stream\n{content}\nendstream", content.len()),
+        "<</Type/Annot/Subtype/Stamp/Rect[100 0 150 50]/AP<</N 6 0 R>>>>".into(),
+        "<</Type/XObject/Subtype/Form/BBox[0 0 50 50]/Length 25>>stream\n1 0 0 rg 0 0 50 50 re f   \nendstream".into(),
+    ];
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut list = String::from("xref\n0 7\n0000000000 65535 f \n");
+    for (n, object) in objects.iter().enumerate() {
+        list += &format!("{:010} 00000 n \n", file.len());
+        file.extend(format!("{} 0 obj\n{object}\nendobj\n", n + 1).bytes());
+    }
+    let first = file.len();
+    file.extend(format!("{list}trailer\n<</Size 7/Root 1 0 R>>\nstartxref\n{first}\n%%EOF\n").bytes());
+    let color = |file: &[u8]| common::pixel(&draw(&open(file.to_vec()).pages[0], 1., None).unwrap(), 125., 75.);
+    assert_eq!(color(&file), [255, 0, 0]);
+    // The stamp was deleted later, but the page still mentions it.
+    let second = file.len();
+    file.extend(b"xref\n0 1\n0000000000 65535 f \n5 1\n0000000000 00001 f \n");
+    file.extend(format!("trailer\n<</Size 7/Root 1 0 R/Prev {first}>>\nstartxref\n{second}\n%%EOF\n").bytes());
+    assert_eq!(color(&file), [255; 3]);
+    assert_saved_as_shown(Source::from_bytes("a.pdf", file.clone(), None).unwrap(), &open(file));
 }
 
 #[test]

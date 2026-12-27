@@ -3,8 +3,14 @@
 mod common;
 
 use common::{Dice, PdfBuilder, simple};
-use pdf_core::{Document, Edit, Page, PageFonts, Source, TextBox, draw, to_bytes};
+use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder};
+use pdf_core::{
+    Document, Edit, Item, Page, PageFonts, Picture, Source, TextBox, draw, draw_item,
+    kurbo::{Point, Rect},
+    letters_between, to_bytes,
+};
 use std::{
+    io::Cursor,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
@@ -59,69 +65,37 @@ fn keep(name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// Set DAMAGE to try more copies than the usual few.
-#[test]
-fn damaged_files_never_crash_or_hang() {
-    let files = [
-        simple("Damaged", 2),
-        PdfBuilder::new().font("F1", "Helvetica").page(300., 200., "BT /F1 12 Tf 20 100 Td (Hello) Tj ET").build(),
-        include_bytes!("files/chrome-ticket.pdf").to_vec(),
-        include_bytes!("files/chrome-letter.pdf").to_vec(),
-    ];
+/// Does something with damaged copies of some files, all files side by side, and counts how far it gets. Set DAMAGE
+/// to try more copies than the usual few.
+fn try_damaged(kind: &str, files: &[Vec<u8>], what: impl Fn(&[u8], &mut Dice, &mut dyn FnMut(&'static str)) + Sync) {
     let rounds: usize = std::env::var("DAMAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
-    let busy = files.each_ref().map(|_| Mutex::new(None::<Busy>));
+    let busy: Vec<_> = files.iter().map(|_| Mutex::new(None::<Busy>)).collect();
     let finished = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for (n, (file, busy)) in files.iter().zip(&busy).enumerate() {
-            let finished = &finished;
+            let (finished, what) = (&finished, &what);
             scope.spawn(move || {
                 let mut dice = Dice(0x9E3779B97F4A7C15 ^ (n as u64 + 1));
-                let (mut opened, mut drawn, mut edited) = (0, 0, 0);
+                let mut steps: Vec<(&str, usize)> = vec![];
                 for round in 0..rounds {
                     let damaged = damage(file, &mut dice);
-                    let step = |step| {
+                    let mut step = |step| {
                         *busy.lock().unwrap() = Some(Busy { step, since: Instant::now(), bytes: damaged.clone() });
-                    };
-                    let can_draw = |page: &Arc<Page>| {
-                        step("text");
-                        page.source.page_text(page.index);
-                        step("draw");
-                        draw(page, 0.5, None).is_ok()
-                    };
-                    let what = AssertUnwindSafe(|| {
-                        step("open");
-                        let Ok(source) = Source::from_bytes("damaged.pdf", damaged.clone(), None) else { return };
-                        opened += 1;
-                        let mut document = Document::default();
-                        document.insert(0, &source);
-                        let good: Vec<_> = document.pages.iter().filter(|p| can_draw(p)).map(|p| p.id).collect();
-                        drawn += good.len();
-                        if good.contains(&document.pages[0].id) {
-                            step("edit");
-                            let fonts = PageFonts::new(&source, 0);
-                            let boxes = fonts.text().blocks();
-                            if !boxes.is_empty() {
-                                let mut b = TextBox::from_block(fonts.text(), &boxes[dice.roll(boxes.len())]);
-                                let at = dice.roll(b.chars.len() + 1);
-                                fonts.type_in(&mut b, at..at, "12 Ő", None);
-                                document.set_edit(good[0], None, Some(Edit::Text(b)));
-                                edited += usize::from(can_draw(&document.pages[0]));
-                            }
+                        match steps.iter_mut().find(|s| s.0 == step) {
+                            Some(s) => s.1 += 1,
+                            None => steps.push((step, 1)),
                         }
-                        step("save");
-                        let _ = to_bytes(&document);
-                    });
-                    if catch_unwind(what).is_err() {
-                        println!(
-                            "file {n}, round {round} crashed: {}",
-                            keep(&format!("crash-{n}-{round}.pdf"), &damaged).display()
-                        );
+                    };
+                    let all = AssertUnwindSafe(|| what(&damaged, &mut dice, &mut step));
+                    if catch_unwind(all).is_err() {
+                        let path = keep(&format!("crash-{kind}-{n}-{round}"), &damaged);
+                        println!("{kind} {n}, round {round} crashed: {}", path.display());
                         std::process::exit(1);
                     }
                 }
                 *busy.lock().unwrap() = None;
                 finished.fetch_add(1, Ordering::Relaxed);
-                println!("file {n}: {rounds} damaged copies, {opened} opened, {drawn} pages drawn, {edited} edited");
+                println!("{kind} {n}: {rounds} damaged copies, {steps:?}");
             });
         }
         while finished.load(Ordering::Relaxed) < files.len() {
@@ -130,14 +104,126 @@ fn damaged_files_never_crash_or_hang() {
                 if let Some(b) = &*busy.lock().unwrap()
                     && b.since.elapsed() > LIMIT
                 {
-                    println!(
-                        "file {n}: {} hangs: {}",
-                        b.step,
-                        keep(&format!("hang-{}-{n}.pdf", b.step), &b.bytes).display()
-                    );
+                    let path = keep(&format!("hang-{kind}-{}-{n}", b.step), &b.bytes);
+                    println!("{kind} {n}: {} hangs: {}", b.step, path.display());
                     std::process::exit(1);
                 }
             }
         }
+    });
+}
+
+#[test]
+fn damaged_files_never_crash_or_hang() {
+    let files = [
+        simple("Damaged", 2),
+        PdfBuilder::new().font("F1", "Helvetica").page(300., 200., "BT /F1 12 Tf 20 100 Td (Hello) Tj ET").build(),
+        include_bytes!("files/chrome-ticket.pdf").to_vec(),
+        include_bytes!("files/chrome-letter.pdf").to_vec(),
+    ];
+    let picture = Arc::new(Picture::read(&jpeg(&photo(), 80)).unwrap());
+    let (compared, different) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    try_damaged("file", &files, |damaged, dice, step| {
+        step("open");
+        let Ok(source) = Source::from_bytes("damaged.pdf", damaged.to_vec(), None) else { return };
+        let mut document = Document::default();
+        document.insert(0, &source);
+        let mut can_draw = |page: &Arc<Page>| {
+            step("text");
+            page.source.page_text(page.index);
+            step("draw");
+            draw(page, 0.5, None).is_ok()
+        };
+        let good: Vec<_> = document.pages.iter().filter(|p| can_draw(p)).map(|p| p.id).collect();
+        step("compare");
+        let saved = Source::from_bytes("saved.pdf", to_bytes(&document).unwrap(), None).unwrap();
+        let mut copy = Document::default();
+        copy.insert(0, &saved);
+        let look = |d: &Document| d.pages.iter().map(|p| draw(p, 0.5, None).ok().map(|b| b.bgra)).collect::<Vec<_>>();
+        compared.fetch_add(1, Ordering::Relaxed);
+        different.fetch_add(usize::from(look(&document) != look(&copy)), Ordering::Relaxed);
+        if good.contains(&document.pages[0].id) {
+            step("edit");
+            let fonts = PageFonts::new(&source, 0);
+            let boxes = fonts.text().blocks();
+            if !boxes.is_empty() {
+                let mut b = TextBox::from_block(fonts.text(), &boxes[dice.roll(boxes.len())]);
+                let at = dice.roll(b.chars.len() + 1);
+                fonts.type_in(&mut b, at..at, "12 Ő", None);
+                document.set_edit(good[0], None, Some(Edit::Text(b)));
+                step("draw text");
+                let _ = draw(&document.pages[0], 0.5, None);
+            }
+            step("mark");
+            let page = document.pages[0].clone();
+            let (to_page, (w, h)) = (page.to_view().inverse(), page.size());
+            let mut place = || to_page * Point::new(w * dice.roll(100) as f64 / 99., h * dice.roll(100) as f64 / 99.);
+            let (from, to) = (place(), place());
+            let area = [from, Point::new(to.x, from.y), to, Point::new(from.x, to.y)];
+            let areas = letters_between(&page.boxes(), from, to).filter(|a| !a.is_empty()).unwrap_or(vec![area]);
+            let new = [
+                Item::highlight(&areas, [255, 235, 59]),
+                Item::ink(&[vec![from, to, place()]], 2., [200, 0, 0]),
+                Item::picture(&picture).placed(&page, Rect::new(w * 0.2, h * 0.2, w * 0.6, h * 0.5)),
+            ];
+            for item in new {
+                document.set_edit(good[0], None, Some(Edit::Item(item)));
+            }
+            step("draw items");
+            let _ = draw(&document.pages[0], 0.5, None);
+        }
+        step("save");
+        if let Ok(bytes) = to_bytes(&document) {
+            step("open again");
+            assert!(Source::from_bytes("saved.pdf", bytes, None).is_ok(), "a saved file can't be opened");
+        }
+    });
+    // Some damage can be read in two ways, but nearly always, what's saved is what was on screen.
+    let (compared, different) = (compared.into_inner(), different.into_inner());
+    println!("{different} of {compared} looked different when they were saved");
+    assert!(different * 100 <= compared, "{different} of {compared} looked different when they were saved");
+}
+
+fn photo() -> RgbImage {
+    RgbImage::from_fn(60, 40, |x, y| [(x * 4) as u8, (y * 6) as u8, ((x * y) % 251) as u8].into())
+}
+
+fn jpeg(image: &RgbImage, quality: u8) -> Vec<u8> {
+    let mut out = vec![];
+    JpegEncoder::new_with_quality(&mut out, quality).encode_image(image).unwrap();
+    out
+}
+
+fn png(image: impl Into<DynamicImage>) -> Vec<u8> {
+    let mut out = Cursor::new(vec![]);
+    image.into().write_to(&mut out, ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn damaged_pictures_never_crash_or_hang() {
+    let clear = RgbaImage::from_fn(60, 40, |x, y| [200, (y * 6) as u8, 0, (x * 4) as u8].into());
+    let files = [
+        jpeg(&photo(), 75),
+        include_bytes!("files/print-colours.jpg").to_vec(),
+        png(photo()),
+        png(clear),
+        png(GrayImage::from_fn(60, 40, |x, y| [(x * y) as u8].into())),
+    ];
+    try_damaged("picture", &files, |damaged, _, step| {
+        step("read");
+        let Ok(picture) = Picture::read(damaged) else { return };
+        let picture = Arc::new(picture);
+        let mut d = Document::default();
+        d.insert(0, &Source::from_bytes("a.pdf", simple("A", 1), None).unwrap());
+        let (page, area) = (d.pages[0].clone(), Rect::new(100., 100., 220., 180.));
+        let item = Item::picture(&picture).placed(&page, area);
+        step("draw alone");
+        let _ = draw_item(&item, page.to_view(), 1.0);
+        d.set_edit(page.id, None, Some(Edit::Item(item)));
+        step("draw");
+        let _ = draw(&d.pages[0], 0.5, None);
+        step("save");
+        to_bytes(&d).unwrap();
     });
 }
