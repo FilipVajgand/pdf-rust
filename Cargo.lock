@@ -4556,6 +4556,9 @@ dependencies = [
  "hayro",
  "hayro-font",
  "lopdf",
+ "unicode-linebreak",
+ "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

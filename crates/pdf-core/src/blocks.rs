@@ -107,6 +107,18 @@ impl PageText {
 
     /// For each letter of a line, whether there's a gap before it that should be a space.
     pub(crate) fn missing_spaces(&self, line: &[usize]) -> Vec<bool> {
+        let (gaps, usual) = self.gaps(line);
+        let is_space = |gap: Option<f64>| gap.is_some_and(|g| g - usual > LEAST_SPACE);
+        std::iter::once(false).chain(gaps.into_iter().map(is_space)).take(line.len()).collect()
+    }
+
+    /// How far apart the letters of a line are set beyond their usual distance, in font sizes.
+    pub(crate) fn line_spacing(&self, line: &[usize]) -> f64 {
+        self.gaps(line).1
+    }
+
+    /// The distance between the letters of a line, except beside spaces, and what's usual.
+    fn gaps(&self, line: &[usize]) -> (Vec<Option<f64>>, f64) {
         let gap = |pair: &[usize]| {
             let (a, b) = (&self.letters[pair[0]], &self.letters[pair[1]]);
             let em = (b.matrix.determinant() / a.matrix.determinant()).sqrt().max(1.0);
@@ -118,8 +130,7 @@ impl PageText {
             |id: &usize| Some(self.letters[*id].step - self.letters[*id].advance).filter(|s| *s < WIDEST_SPACING);
         let spacing = line.iter().filter(|&&id| !is_blank(&self.letters[id])).filter_map(spacing);
         let usual = usual_gap(gaps.iter().flatten().copied()).max(spacing.reduce(f64::min).unwrap_or(0.0));
-        let is_space = |gap: Option<f64>| gap.is_some_and(|g| g - usual > LEAST_SPACE);
-        std::iter::once(false).chain(gaps.into_iter().map(is_space)).take(line.len()).collect()
+        (gaps, usual)
     }
 
     fn spot(&self, id: usize, to_level: Affine) -> Spot {

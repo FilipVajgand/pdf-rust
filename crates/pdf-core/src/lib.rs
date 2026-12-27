@@ -5,10 +5,12 @@ pub mod content;
 mod document;
 mod draw;
 mod fonts;
+mod layout;
 mod letters;
 mod objects;
 mod save;
 mod source;
+mod textbox;
 
 pub use blocks::{Align, Block, BlockLine};
 pub use document::{Checkpoint, Document, History, Page, PageId};
@@ -16,8 +18,10 @@ pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
 pub use fonts::pdf::PdfFont;
 pub use hayro::vello_cpu::kurbo;
+pub use layout::{At, Layout, Line, Measure, layout};
 pub use letters::{
     Clip, Letter, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
 };
 pub use save::{SaveError, save, to_bytes, write_file};
 pub use source::{OpenError, Source};
+pub use textbox::{Char, Color, FontUse, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};
