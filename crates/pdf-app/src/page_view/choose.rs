@@ -118,8 +118,14 @@ impl PageView {
 
     /// A right click. What the menu is about gets selected first.
     pub(super) fn right_clicked(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.put_tool_away(cx);
         self.asked_at = self.page_at(at, cx);
+        if self.tool.is_pen() {
+            self.stroke = None;
+            if self.pick_up(at, window, cx) {
+                return;
+            }
+        }
+        self.put_tool_away(cx);
         self.find_boxes_at(at, cx);
         let chosen = self.chosen_boxes(cx);
         if chosen.len() > 1 && self.box_at(at, cx).is_some_and(|b| chosen.contains(&b)) {

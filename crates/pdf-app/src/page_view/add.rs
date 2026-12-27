@@ -21,6 +21,17 @@ pub enum Tool {
     #[default]
     EditText,
     AddText,
+    /// Marks the words that it's dragged over.
+    Highlight,
+    /// Draws lines by hand.
+    Draw,
+}
+
+impl Tool {
+    /// It stays in your hand until you put it away.
+    pub(super) fn is_pen(self) -> bool {
+        matches!(self, Tool::Highlight | Tool::Draw)
+    }
 }
 
 /// A new box while it's dragged out. Its corners are in points from the page's top left.
@@ -47,7 +58,7 @@ impl PageView {
     }
 
     pub(super) fn put_tool_away(&mut self, cx: &mut Context<Self>) {
-        (self.tool, self.stretch) = (Tool::EditText, None);
+        (self.tool, self.stretch, self.stroke) = (Tool::EditText, None, None);
         cx.notify();
     }
 

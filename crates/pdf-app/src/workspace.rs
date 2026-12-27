@@ -317,6 +317,8 @@ impl Workspace {
             .child(button("add-text", "Add text", "type", now == Tool::AddText, Box::new(AddText)))
             .child(button("image", "Image", "image", false, Box::new(AddImage)))
             .child(self.sign_button(look("sign", "Sign", "signature", self.is_signing, &Sign), cx))
+            .child(button("highlight", "Highlight", "highlighter", now == Tool::Highlight, Box::new(Highlight)))
+            .child(button("draw", "Draw", "pencil", now == Tool::Draw, Box::new(Draw)))
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -432,6 +434,8 @@ impl Render for Workspace {
             .on_action(cx.listener(move |w, _: &ZoomToFit, _, cx| fit(w, cx)))
             .on_action(cx.listener(move |w, _: &EditText, window, cx| pick(w, Tool::EditText, window, cx)))
             .on_action(cx.listener(move |w, _: &AddText, window, cx| pick(w, Tool::AddText, window, cx)))
+            .on_action(cx.listener(move |w, _: &Highlight, window, cx| pick(w, Tool::Highlight, window, cx)))
+            .on_action(cx.listener(move |w, _: &Draw, window, cx| pick(w, Tool::Draw, window, cx)))
             .on_action(cx.listener(|w, _: &AddImage, window, cx| w.add_image(window, cx)))
             .on_action(cx.listener(|w, _: &Sign, window, cx| w.sign(true, window, cx)))
             .on_action(cx.listener(move |w, _: &LetGo, _, cx| let_go(w, cx)))

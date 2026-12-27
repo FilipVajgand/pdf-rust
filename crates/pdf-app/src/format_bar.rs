@@ -26,6 +26,25 @@ const COLORS: [[u32; 8]; 3] = [
     [0x8A1C14, 0x8F3A08, 0x8A6100, 0x1B5E2F, 0x0A5560, 0x0C3F8A, 0x3F2A87, 0x7A1A3C],
 ];
 
+/// A bar at the top of the view, above the pages.
+pub fn bar(cx: &App) -> Div {
+    let look = Look::of(cx);
+    let bar =
+        div().absolute().top_0().left_0().right_0().h(BAR).occlude().flex().items_center().gap(px(8.)).px(px(12.));
+    bar.bg(look.bar).border_b_1().border_color(look.line)
+}
+
+/// A colour to choose. There's a gap between the chosen one and its ring, because they can have the same colour.
+pub fn swatch(id: impl Into<ElementId>, color: [u8; 3], is_chosen: bool, cx: &App) -> Stateful<Div> {
+    let look = Look::of(cx);
+    let outer = div().id(id).size(px(20.)).rounded(px(5.)).hover(|s| s.border_color(look.accent));
+    if is_chosen {
+        let inner = div().size_full().rounded(px(2.)).bg(to_hsla(color));
+        return outer.border_2().border_color(look.accent).p(px(2.)).child(inner);
+    }
+    outer.border_1().border_color(look.line).bg(to_hsla(color))
+}
+
 pub struct FormatBar {
     editor: Option<Entity<TextEditor>>,
     fonts: Entity<SelectState<Fonts>>,
@@ -128,49 +147,30 @@ impl FormatBar {
         }))
     }
 
-    fn swatch(
-        &self,
-        id: impl Into<ElementId>,
-        color: [u8; 3],
-        is_chosen: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let look = Look::of(cx);
-        let ring = if is_chosen { look.accent } else { look.line };
-        div()
-            .id(id)
-            .size(px(20.))
-            .rounded(px(4.))
-            .border(px(if is_chosen { 2. } else { 1. }))
-            .border_color(ring)
-            .bg(to_hsla(color))
-            .hover(|s| s.border_color(look.accent))
-            .on_click(cx.listener(move |bar, _, window, cx| {
-                bar.are_colors_open = false;
-                bar.change(cx, |e, cx| e.set_color(color, cx));
-                bar.return_focus(window, cx);
-                cx.notify();
-            }))
-    }
-
     fn colors(&self, now: Option<[u8; 3]>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let look = Look::of(cx);
         let used = self.editor.as_ref().map(|e| e.read(cx).colors()).unwrap_or_default();
         let used: Vec<[u8; 3]> = used.into_iter().take(8).collect();
-        let row = |name: &'static str, colors: Vec<[u8; 3]>, bar: &Self, cx: &mut Context<Self>| {
-            let swatches = colors.into_iter().enumerate();
-            let swatches = swatches.map(|(i, color)| bar.swatch((name, i), color, now == Some(color), cx));
+        let row = |name: &'static str, colors: Vec<[u8; 3]>, cx: &mut Context<Self>| {
+            let swatches = colors.into_iter().enumerate().map(|(i, color)| {
+                swatch((name, i), color, now == Some(color), cx).on_click(cx.listener(move |bar, _, window, cx| {
+                    bar.are_colors_open = false;
+                    bar.change(cx, |e, cx| e.set_color(color, cx));
+                    bar.return_focus(window, cx);
+                    cx.notify();
+                }))
+            });
             div().flex().gap(px(6.)).children(swatches.collect::<Vec<_>>())
         };
         let rows = ["greys", "bright", "dark"].into_iter().zip(COLORS);
-        let rows: Vec<Div> = rows.map(|(name, colors)| row(name, colors.map(to_rgb).to_vec(), self, cx)).collect();
+        let rows: Vec<Div> = rows.map(|(name, colors)| row(name, colors.map(to_rgb).to_vec(), cx)).collect();
         let title = div().text_size(px(12.)).text_color(look.faint).child("In this PDF");
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .children(rows)
-            .when(!used.is_empty(), |d| d.child(title).child(row("used", used, self, cx)))
+            .when(!used.is_empty(), |d| d.child(title).child(row("used", used, cx)))
     }
 }
 
@@ -207,20 +207,7 @@ impl Render for FormatBar {
                 }
             })
             .content(move |_, _, cx| this.update(cx, |bar, cx| bar.colors(shown.color, cx).into_any_element()));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(BAR)
-            .occlude()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .bg(look.bar)
-            .border_b_1()
-            .border_color(look.line)
+        bar(cx)
             .child(
                 div().w(px(180.)).min_w(px(100.)).child(Select::new(&self.fonts).small().placeholder("Several fonts")),
             )

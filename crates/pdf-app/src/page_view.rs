@@ -3,6 +3,8 @@
 mod add;
 mod choose;
 mod items;
+mod pen_bar;
+mod pens;
 mod text;
 
 pub use add::Tool;
@@ -19,7 +21,7 @@ use crate::{
 use gpui::{prelude::FluentBuilder, *};
 use gpui_component::menu::ContextMenuExt;
 use pdf_core::{
-    Page, PageId,
+    Edit, Page, PageId,
     kurbo::{self, Affine},
 };
 use std::{
@@ -58,8 +60,11 @@ pub struct PageView {
     stretch: Option<add::Stretch>,
     /// Boxes that were chosen with Shift.
     chosen: Option<choose::Chosen>,
-    /// The picture or drawing that's picked up.
+    /// The picture, drawing or marker that's picked up.
     held: Option<items::Held>,
+    /// What the highlighter or the pen is doing, and lines that their page's picture doesn't show yet.
+    stroke: Option<pens::Stroke>,
+    fresh: Vec<(PageId, Arc<Edit>)>,
     /// Where the last right click was.
     asked_at: Option<(PageId, kurbo::Point)>,
     /// Pages of which you know why some text can't be changed.
@@ -82,6 +87,7 @@ struct Drawn {
 /// Everything on screen but the text that's being edited.
 struct Scene {
     pages: Vec<Drawn>,
+    lines: Vec<pens::LineScene>,
     /// The outline of the box below the pointer, and the way to the window.
     hover: Option<(kurbo::Rect, Affine)>,
     /// The same for boxes that are chosen, and for a new one that's being dragged out.
@@ -119,6 +125,8 @@ impl PageView {
             stretch: None,
             chosen: None,
             held: None,
+            stroke: None,
+            fresh: vec![],
             asked_at: None,
             explained: HashSet::new(),
         }
@@ -301,11 +309,12 @@ impl PageView {
             drawn.collect()
         });
         let shown: Vec<_> = near.iter().zip(&pages).map(|(spot, drawn)| (spot.page.id, &drawn.picture)).collect();
+        let lines = self.lines(&near, &shown, cx);
         let held = self.held_scene(&shown, cx);
         let hover = self.hover.and_then(|hover| self.outline_of(hover, cx));
         let chosen = self.chosen_boxes(cx).into_iter().filter_map(|b| self.outline_of(b, cx));
         let chosen = chosen.chain(self.stretched(cx)).collect();
-        Scene { pages, hover, chosen, held, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
+        Scene { pages, lines, hover, chosen, held, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 }
 
@@ -352,6 +361,9 @@ fn paint(bounds: Bounds<Pixels>, scene: Scene, window: &mut Window, cx: &mut App
                 let _ = line.paint(at, px(20.), TextAlign::Left, None, window, cx);
             }
         }
+        for line in scene.lines {
+            line.paint(window);
+        }
         if let Some((outline, to_window)) = scene.hover
             && scene.hitbox.is_hovered(window)
         {
@@ -390,6 +402,7 @@ impl Render for PageView {
             .children(self.editor.clone())
             .child(text::pointer(this.clone()))
             .when(self.editor.is_some(), |d| d.child(self.bar.clone()))
+            .children(self.pen_bar(cx))
             .context_menu(move |menu, _, cx| this.read(cx).menu(menu, cx))
     }
 }

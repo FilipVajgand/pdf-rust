@@ -40,8 +40,10 @@ gpui_kit_assets::icon_assets!(
     [
         Bold,
         FileOutput,
+        Highlighter,
         Image,
         Italic,
+        Pencil,
         RotateCcw,
         RotateCw,
         Signature,

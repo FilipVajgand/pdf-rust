@@ -113,7 +113,8 @@ impl PageView {
         let x = area.map(|a| (a.left() - from_start.x, a.right() - from_start.x));
         let y = area.map(|a| (a.top() - from_start.y, a.bottom() - from_start.y));
         let (x, y) = (limit(all.width, view.size.width, x, px(0.)), limit(all.height, view.size.height, y, BAR));
-        self.scroll = point(self.scroll.x.clamp(x.0, x.1), self.scroll.y.clamp(y.0, y.1));
+        let top = if self.has_pen_bar(cx) { y.0.min(-BAR) } else { y.0 };
+        self.scroll = point(self.scroll.x.clamp(x.0, x.1), self.scroll.y.clamp(top, y.1));
         self.place_editor(cx);
     }
 
@@ -222,6 +223,9 @@ impl PageView {
             let is_on_page = self.stretch.is_some() || self.spot_at(at, cx).is_some();
             return (None, is_on_page.then_some(CursorStyle::Crosshair));
         }
+        if self.tool.is_pen() {
+            return (None, self.pen_cursor(at, cx));
+        }
         if let Some(cursor) = self.editor.as_ref().and_then(|e| e.read(cx).cursor(at)) {
             return (None, Some(cursor));
         }
@@ -249,6 +253,7 @@ impl PageView {
 
     pub(super) fn is_dragging(&self, cx: &App) -> bool {
         self.stretch.is_some()
+            || self.stroke.is_some()
             || self.is_dragging_item()
             || self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
     }
@@ -258,23 +263,32 @@ impl PageView {
         let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
         if self.tool == Tool::AddText {
             self.start_box(at, window, cx);
-        } else if !is_in_editor && self.pick_up(at, window, cx) {
-            self.grab(at, cx);
+        } else if self.tool.is_pen() {
+            if self.is_on_held(at, cx) {
+                self.grab(at, cx);
+            } else {
+                self.start_stroke(event, window, cx);
+            }
+        } else if !is_in_editor && self.press_item(event, window, cx) {
+            // It's picked up, or the text below it is being edited.
         } else if event.modifiers.shift && !is_in_editor && self.choose(at, window, cx) {
             return;
-        } else {
-            self.start_editing(at, window, cx);
-            if let Some(editor) = self.editor.clone() {
-                window.focus(&editor.read(cx).focus.clone(), cx);
-                editor.update(cx, |e, cx| e.press(event, cx));
-            } else {
-                window.focus(&self.focus, cx);
-                self.explain(at, cx);
-            }
+        } else if !self.press_text(event, window, cx) {
+            window.focus(&self.focus, cx);
+            self.explain(at, cx);
         }
         if let Some((page, _)) = self.page_at(at, cx) {
             self.project.update(cx, |p, cx| p.look_at(page, cx));
         }
+    }
+
+    /// A press on text. Whether there's any.
+    pub(super) fn press_text(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.start_editing(event.position, window, cx);
+        let Some(editor) = self.editor.clone() else { return false };
+        window.focus(&editor.read(cx).focus.clone(), cx);
+        editor.update(cx, |e, cx| e.press(event, cx));
+        true
     }
 
     /// Edits the box at a position, or none if there isn't one.
@@ -303,6 +317,11 @@ impl PageView {
                 Some(MouseButton::Left) => self.stretch_to(event.position, cx),
                 _ => self.finish_stretch(window, cx),
             }
+        } else if self.stroke.is_some() {
+            match event.pressed_button {
+                Some(MouseButton::Left) => self.stroke_to(event.position, cx),
+                _ => self.finish_stroke(window, cx),
+            }
         } else if self.is_dragging_item() {
             match event.pressed_button {
                 Some(MouseButton::Left) => self.drag_item(event.position, cx),
@@ -325,9 +344,11 @@ impl PageView {
         if self.stretch.is_some() {
             self.stretch_to(at, cx);
             self.finish_stretch(window, cx);
+        } else if self.stroke.is_some() {
+            self.stroke_to(at, cx);
+            self.finish_stroke(window, cx);
         } else if self.is_dragging_item() {
-            self.drag_item(at, cx);
-            self.drop_item(at, cx);
+            self.release_item(at, window, cx);
         } else if let Some(editor) = self.editor.clone().filter(|e| e.read(cx).is_dragging()) {
             editor.update(cx, |e, cx| e.release(cx));
         }

@@ -99,6 +99,8 @@ pub fn tool(name: &str) -> Point<Pixels> {
         "add" => 136.,
         "image" => 197.,
         "sign" => 261.,
+        "highlight" => 338.,
+        "draw" => 424.,
         _ => panic!("no {name:?}"),
     };
     point(px(231. + x), px(26.))

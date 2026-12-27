@@ -21,7 +21,7 @@ const ROOM: f64 = 5.;
 const HANDLE: f64 = 4.5;
 const HANDLE_REACH: f64 = 9.;
 /// A drag starts after this many screen points, so that a click doesn't move anything.
-const DRAG: f64 = 3.;
+pub(super) const DRAG: f64 = 3.;
 /// Between the middles of several pictures that are added at once, in points on the page.
 const APART: f64 = 16.;
 /// A picture that's painted while it moves isn't larger than this.
@@ -39,6 +39,8 @@ pub(super) struct Held {
     /// While it moves, the page is shown without it and a picture of it is painted on top. With a large photo,
     /// drawing the page again for each step would take too long.
     lifted: Option<Lifted>,
+    /// Marker mixes with what's below it, so while that moves, the page is drawn with it at its new place.
+    moved: Option<Arc<Page>>,
 }
 
 struct Drag {
@@ -48,6 +50,8 @@ struct Drag {
     before: Item,
     /// The mouse went far enough that it isn't a click.
     is_moving: bool,
+    /// It was picked up by an earlier click.
+    was_held: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,7 +149,7 @@ impl PageView {
         window.focus(&self.focus, cx);
         let edit = self.project.read(cx).page(page).and_then(|page| page.edits().get(slot).cloned());
         if let Some(Edit::Item(item)) = edit.as_deref() {
-            self.held = Some(Held { page, slot, item: item.clone(), drag: None, lifted: None });
+            self.held = Some(Held { page, slot, item: item.clone(), drag: None, lifted: None, moved: None });
         }
         cx.notify();
     }
@@ -171,6 +175,15 @@ impl PageView {
         outline.contains(to_window.inverse() * to_kurbo(at)).then_some(Part::Inside)
     }
 
+    pub(super) fn is_on_held(&self, at: Point<Pixels>, cx: &App) -> bool {
+        self.part_at(at, cx).is_some()
+    }
+
+    /// What's held, by its page and slot.
+    pub(super) fn held_place(&self) -> Option<(PageId, usize)> {
+        self.held.as_ref().map(|held| (held.page, held.slot))
+    }
+
     /// Picks up what's at a position, or lets go of what's held. Whether something is held now.
     pub(super) fn pick_up(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.part_at(at, cx).is_some() {
@@ -193,7 +206,7 @@ impl PageView {
             return;
         };
         if held.drag.as_ref().map_or(&held.item, |drag| &drag.before) != now {
-            (held.item, held.drag, held.lifted) = (now.clone(), None, None);
+            (held.item, held.drag, held.lifted, held.moved) = (now.clone(), None, None, None);
         }
     }
 
@@ -213,6 +226,29 @@ impl PageView {
         self.held.as_ref().is_some_and(|held| held.drag.is_some())
     }
 
+    /// A press on something that can be picked up. Whether there's anything.
+    pub(super) fn press_item(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was_held = self.is_on_held(event.position, cx);
+        if was_held && event.click_count > 1 && self.press_below(event, window, cx) {
+            return true;
+        }
+        if !self.pick_up(event.position, window, cx) {
+            return false;
+        }
+        self.grab(event.position, cx);
+        if let Some(drag) = self.held.as_mut().and_then(|held| held.drag.as_mut()) {
+            drag.was_held = was_held;
+        }
+        true
+    }
+
+    /// Marker and drawings don't hide the text below them, so a second click is for that. Whether there's any.
+    fn press_below(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.find_boxes_at(event.position, cx);
+        let is_picture = self.held().is_none_or(|item| matches!(item.what, What::Picture(_)));
+        !is_picture && self.box_at(event.position, cx).is_some() && self.press_text(event, window, cx)
+    }
+
     /// The mouse was pressed on what's held.
     pub(super) fn grab(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let (Some(part), Some(held)) = (self.part_at(at, cx), &self.held) else { return };
@@ -220,7 +256,11 @@ impl PageView {
         let Some(page) = self.project.read(cx).page(held.page).cloned() else { return };
         let (slot, scale) = (held.slot, self.zoom(cx) * self.density);
         let Some(held) = &mut self.held else { return };
-        held.drag = Some(Drag { part, from, before: held.item.clone(), is_moving: false });
+        held.drag = Some(Drag { part, from, before: held.item.clone(), is_moving: false, was_held: true });
+        cx.notify();
+        if matches!(held.item.what, What::Highlight(_)) {
+            return;
+        }
         // The last move may still be on its way to the page.
         held.lifted.get_or_insert_with(|| {
             let (item, to_view) = (held.item.clone(), page.to_view());
@@ -238,7 +278,6 @@ impl PageView {
             });
             Lifted { below: Arc::new(page.without(slot)), image: None, _drawing }
         });
-        cx.notify();
     }
 
     /// A position in the window as one on this page, in the PDF's own coordinates. It can be beside the page.
@@ -249,7 +288,8 @@ impl PageView {
     pub(super) fn drag_item(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(at) = self.held.as_ref().and_then(|held| self.on_page(held.page, to, cx)) else { return };
         let zoom = self.zoom(cx) as f64;
-        let Some(Held { item, drag: Some(drag), .. }) = &mut self.held else { return };
+        let page = self.held_place().and_then(|(page, _)| self.project.read(cx).page(page).cloned());
+        let Some(Held { slot, item, drag: Some(drag), moved, .. }) = &mut self.held else { return };
         let way = at - drag.from;
         drag.is_moving |= way.hypot() * zoom >= DRAG;
         if drag.is_moving {
@@ -260,13 +300,33 @@ impl PageView {
                     drag.before.resized(right, bottom, from + way)
                 }
             };
+            let page = page.filter(|_| matches!(item.what, What::Highlight(_)));
+            *moved = page.map(|page| Arc::new(page.with(Some(*slot), Edit::Item(item.clone()))));
             cx.notify();
         }
     }
 
-    /// The mouse was released, so the document hears of it.
+    /// The mouse was released.
+    pub(super) fn release_item(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_item(at, cx);
+        let drag = self.held.as_ref().and_then(|held| held.drag.as_ref());
+        let is_second_click = drag.is_some_and(|d| d.was_held && !d.is_moving && d.part == Part::Inside);
+        self.drop_item(at, cx);
+        if is_second_click && !self.tool.is_pen() {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            let press = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
+            self.press_below(&press, window, cx);
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |e, cx| e.release(cx));
+            }
+        }
+    }
+
+    /// A drag is over, so the document hears of it.
     pub(super) fn drop_item(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = self.held.as_mut().and_then(|held| held.drag.take()) else { return };
+        let Some(held) = &mut self.held else { return };
+        held.moved = None;
+        let Some(drag) = held.drag.take() else { return };
         cx.notify();
         let Some(held) = self.held.as_ref().filter(|held| held.item != drag.before) else { return };
         let (id, slot) = (held.page, held.slot);
@@ -302,23 +362,30 @@ impl PageView {
 
     /// What the pointer looks like over an item.
     pub(super) fn item_cursor(&self, at: Point<Pixels>, cx: &App) -> Option<CursorStyle> {
+        self.held_cursor(at, cx).or_else(|| self.item_at(at, cx).map(|_| CursorStyle::OpenHand))
+    }
+
+    /// The same, but only for what's held.
+    pub(super) fn held_cursor(&self, at: Point<Pixels>, cx: &App) -> Option<CursorStyle> {
         let drag = self.held.as_ref().and_then(|held| held.drag.as_ref());
-        match drag.map(|drag| drag.part).or_else(|| self.part_at(at, cx)) {
-            Some(Part::Corner(right, bottom)) => {
+        match drag.map(|drag| drag.part).or_else(|| self.part_at(at, cx))? {
+            Part::Corner(right, bottom) => {
                 let (outline, to_window) = self.frame_of_held(cx)?;
                 let way = to_window * corner(outline, right, bottom) - to_window * outline.center();
                 let is_down = way.x * way.y > 0.;
                 Some(if is_down { CursorStyle::ResizeUpLeftDownRight } else { CursorStyle::ResizeUpRightDownLeft })
             }
-            Some(Part::Inside) if drag.is_some() => Some(CursorStyle::ClosedHand),
-            Some(Part::Inside) => Some(CursorStyle::OpenHand),
-            None => self.item_at(at, cx).map(|_| CursorStyle::OpenHand),
+            Part::Inside if drag.is_some() => Some(CursorStyle::ClosedHand),
+            Part::Inside => Some(CursorStyle::OpenHand),
         }
     }
 
-    /// The version of a page to show. While something on it moves, that's the one without it.
+    /// The version of a page to show. While something is marked or moves, that isn't the one in the document.
     pub(super) fn version<'a>(&'a self, page: &'a Arc<Page>) -> &'a Arc<Page> {
         let held = self.held.as_ref().filter(|held| held.page == page.id);
+        if let Some(page) = self.marked(page).or_else(|| held?.moved.as_ref()) {
+            return page;
+        }
         let is_moving = |held: &&Held| held.drag.as_ref().is_some_and(|drag| drag.is_moving);
         let lifted = held.filter(is_moving).and_then(|held| held.lifted.as_ref());
         lifted.filter(|lifted| lifted.image.is_some()).map_or(page, |lifted| &lifted.below)
