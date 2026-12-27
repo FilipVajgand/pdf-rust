@@ -95,13 +95,13 @@ impl Source {
             loaded => loaded?,
         };
         let missing = repair::missing(&doc);
-        let mut is_changed = doc.was_encrypted() || missing == Missing::Deleted;
+        let is_changed = doc.was_encrypted() || missing == Missing::Deleted;
         if missing == Missing::Lost {
             // The drawing engine often finds what's missing.
             let pdf = Pdf::new_with_password(bytes.clone(), password.unwrap_or_default());
             let found = pdf.ok().map(|pdf| repair::as_drawn(&pdf, Some(&doc.trailer)));
             if let Some(found) = found.filter(|found| found.page_iter().next().is_some()) {
-                (doc, is_changed) = (found, true);
+                doc = found;
             }
         }
         let page_ids: Vec<ObjectId> = doc.page_iter().collect();

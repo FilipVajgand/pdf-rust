@@ -48,22 +48,13 @@ impl PageView {
     }
 
     /// Changes what's picked up, or if nothing is, what the tool draws from now on.
-    fn change_pen(
-        &mut self,
-        item: impl Fn(&Item) -> Item,
-        pen: impl Fn(&mut Pens),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // A press on a button takes the keyboard away.
-        window.focus(&self.focus, cx);
+    fn change_pen(&mut self, item: impl Fn(&Item) -> Item, pen: impl Fn(&mut Pens), cx: &mut Context<Self>) {
         cx.notify();
         if let Some(new) = self.held_stroke().map(item) {
             self.change_held(new, cx);
         } else {
             let mut pens = kept::pens(cx);
             pen(&mut pens);
-            // Which of the two was changed can be seen from the tool.
             kept::keep_pens(pens, cx);
         }
     }
@@ -72,9 +63,9 @@ impl PageView {
         let shown = self.shown_pen(cx)?;
         let (look, is_ink) = (Look::of(cx), shown.width.is_some());
         let color = |(n, &color): (usize, &[u8; 3])| {
-            let choose = move |view: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            let choose = move |view: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 let pen = |pens: &mut Pens| if is_ink { pens.ink = color } else { pens.marker = color };
-                view.change_pen(|item| item.with_color(color), pen, window, cx);
+                view.change_pen(|item| item.with_color(color), pen, cx);
             };
             swatch(("pen-color", n), color, shown.color == color, cx).on_click(cx.listener(choose))
         };
@@ -83,8 +74,8 @@ impl PageView {
             let line = div().w(px(16.)).h(px(width as f32)).rounded(px(width as f32 / 2.)).bg(look.text);
             let is_chosen = shown.width.is_some_and(|now| (now - width).abs() < 0.05);
             let button = Button::new(("pen-width", n)).ghost().small().w(px(28.)).child(line).selected(is_chosen);
-            button.on_click(cx.listener(move |view, _, window, cx| {
-                view.change_pen(|item| item.with_line_width(width), |pens| pens.width = width, window, cx);
+            button.on_click(cx.listener(move |view, _, _, cx| {
+                view.change_pen(|item| item.with_line_width(width), |pens| pens.width = width, cx);
             }))
         };
         let widths = WIDTHS.into_iter().enumerate().filter(|_| is_ink).map(width).collect::<Vec<_>>();

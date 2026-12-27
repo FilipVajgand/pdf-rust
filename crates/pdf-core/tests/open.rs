@@ -151,6 +151,8 @@ fn a_damaged_file_keeps_its_settings_and_its_title() {
     let mut d = Document::default();
     d.insert(0, &source);
     assert_eq!(d.pages[0].size(), (200.0, 300.0));
+    // Other programs only take whole numbers there.
+    assert_eq!(source.doc.get_dictionary(source.page_ids[0]).unwrap().get(b"Rotate").unwrap(), &Object::Integer(90));
     let saved = lopdf::Document::load_mem(&to_bytes(&d).unwrap()).unwrap();
     let info = saved.get_dictionary(saved.trailer.get(b"Info").unwrap().as_reference().unwrap()).unwrap();
     assert_eq!(info.get(b"Title").unwrap().as_str().unwrap(), b"My trip");

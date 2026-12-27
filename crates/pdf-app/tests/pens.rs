@@ -245,11 +245,22 @@ fn stroke_matches_pointer() {
         let found = saved.get_pixel(f32::from(on_page.x) as u32, f32::from(on_page.y) as u32).0;
         assert!((0..3).all(|i| found[i].abs_diff(PEN_RED[i]) < 60), "{at:?}: {found:?}");
     }
+    // Once the page is drawn with it, it's not painted a second time.
+    s.keys("cmd-z cmd-shift-z");
+    let again = s.shot("drawn-again");
+    assert!(places.iter().all(|at| {
+        (-9..9).all(|y| color(&shot, *at + by(0., y as f32 / 2.)) == color(&again, *at + by(0., y as f32 / 2.)))
+    }));
     // A click makes a dot.
     let dot = s.page(0).center() + by(0., 100.);
     s.click(dot);
     assert_eq!(s.items(0).len(), 2);
     assert_eq!(color(&s.shot("dot"), dot), PEN_RED);
+    // However slowly the mouse moves, there are no tiny steps.
+    let slow: Vec<_> = (0..=40).map(|x| dot + by(20. + x as f32, 0.)).collect();
+    draw(&mut s, &slow);
+    let places = ink(&s.items(0)[2]).strokes[0].len();
+    assert!((15..=25).contains(&places), "{places} places");
 }
 
 #[test]
@@ -316,9 +327,16 @@ fn a_new_line_never_vanishes() {
     }
     let now = count(&s.shot("two-lines"), page, PEN_RED);
     assert!(now.abs_diff(before) < before / 20, "{now} after {before}, when the page was drawn");
-    // What was undone doesn't stay on screen.
+    // What was undone doesn't stay on screen, not even if the page was never drawn with it.
     s.keys("cmd-z cmd-z");
     assert_eq!(count(&s.shot("no-lines"), page, PEN_RED), 0);
+    let press = MouseDownEvent { button, position: middle, modifiers, click_count: 1, first_mouse: false };
+    send(&mut s, press.to_platform_input());
+    send(&mut s, MouseUpEvent { button, position: middle, modifiers, click_count: 1 }.to_platform_input());
+    assert!(count(&s.cx.capture_screenshot(s.window).unwrap(), page, PEN_RED) > 0);
+    let undo = Keystroke::parse("cmd-z").unwrap();
+    s.cx.update_window(s.window, |_, window, cx| window.dispatch_keystroke(undo, cx)).unwrap();
+    assert_eq!(count(&s.cx.capture_screenshot(s.window).unwrap(), page, PEN_RED), 0);
 }
 
 #[test]
@@ -399,7 +417,10 @@ fn colours_and_thickness_are_remembered() {
     draw(&mut s, &wave(middle));
     s.click(swatch(1));
     s.click(width(3));
-    s.shot("pen-chosen");
+    let shot = s.shot("pen-chosen");
+    // The chosen colour has a ring around it, with a gap.
+    let gap = |n| color(&shot, swatch(n) - by(7., 0.));
+    assert_eq!((gap(0), gap(1)), (PEN_RED, color(&shot, swatch(1) + by(0., 16.))));
     draw(&mut s, &wave(middle + by(0., 80.)));
     let look = |s: &mut Screen, n: usize| {
         let item = &s.items(0)[n];
@@ -418,12 +439,16 @@ fn colours_and_thickness_are_remembered() {
     s.keys("h");
     mark(&mut s, "Paris");
     assert_eq!(marker(&s.items(0)[1]).color, GREEN);
-    // A damaged file doesn't matter.
-    std::fs::write(folder.join("pens.json"), "{").unwrap();
-    let mut s = started(&folder);
-    s.keys("d");
-    draw(&mut s, &wave(middle));
-    assert_eq!(look(&mut s, 0), (PEN_RED, 2.));
+    // A damaged file doesn't matter, and neither does one that makes no sense.
+    for file in
+        ["{", r#"{"marker":[1,2,3],"ink":[1,2,3],"width":0}"#, r#"{"marker":[1,2,3],"ink":[1,2,3],"width":1e9}"#]
+    {
+        std::fs::write(folder.join("pens.json"), file).unwrap();
+        let mut s = started(&folder);
+        s.keys("d");
+        draw(&mut s, &wave(middle));
+        assert_eq!(look(&mut s, 0), (PEN_RED, 2.), "{file}");
+    }
 }
 
 #[test]
@@ -438,9 +463,19 @@ fn what_is_picked_up_can_be_changed() {
     s.keys("escape");
     s.click(line[20]);
     s.shot("line-picked-up");
+    // The colour it already has changes nothing.
+    s.click(swatch(0));
+    assert_eq!(s.project(|p, _| p.document().pages[0].edits().len()), 2);
+    s.keys("cmd-z");
+    assert_eq!(s.items(0).len(), 1, "the last step was the marker");
+    s.keys("cmd-shift-z");
+    s.click(line[20]);
     s.click(swatch(1));
     assert!(s.is_holding());
     s.click(width(3));
+    let has_focus = s.view(|v, _| v.focus.clone());
+    s.cx.update_window(s.window, |_, window, _| assert!(has_focus.is_focused(window), "the keyboard is on a button"))
+        .unwrap();
     let item = s.items(0)[0].clone();
     assert_eq!((ink(&item).color, item.line_width().unwrap().round()), (PEN_BLUE, 8.));
     assert_eq!(color(&s.shot("line-changed"), line[20]), PEN_BLUE);
@@ -460,17 +495,54 @@ fn what_is_picked_up_can_be_changed() {
     let place = s.place(0, 1);
     s.click(place.center());
     assert!(s.is_holding());
+    s.click(place.center());
+    assert!(s.is_holding() && !s.is_editing(), "the text below is for the other tool");
     s.click(swatch(1));
     assert_eq!(marker(&s.items(0)[1]).color, GREEN);
     assert_eq!(color(&s.shot("marker-changed"), place.origin + by(3., 3.)), GREEN);
     s.keys("backspace");
     assert_eq!(s.items(0).len(), 2);
     assert_eq!(s.view(|v, _| v.tool()), Tool::Highlight);
-    // Pictures have nothing to choose from.
+}
+
+#[test]
+fn pictures_have_no_colour() {
+    let mut s = with_line();
+    let middle = s.page(0).center();
     s.drop_files(&[picture("red.png", 120, 80, RED)], middle);
-    let shot = s.shot("no-bar");
     assert!(s.is_holding());
+    let shot = s.shot("no-bar");
     assert_eq!(color(&shot, swatch(0)), color(&shot, swatch(0) + by(400., 0.)));
+    // With the pen, the bar is about the pen, even if a picture is picked up.
+    s.keys("escape d");
+    s.right_click(middle);
+    s.wait(0.5);
+    s.keys("escape");
+    s.wait(0.5);
+    assert!(s.is_holding());
+    let before = s.items(0);
+    s.click(swatch(1));
+    assert_eq!(s.items(0), before);
+    assert_eq!(s.view(|v, _| v.tool()), Tool::Draw);
+    draw(&mut s, &wave(middle + by(0., 150.)));
+    assert_eq!(ink(&s.items(0)[1]).color, PEN_BLUE);
+}
+
+#[test]
+fn a_line_can_be_moved_with_the_pen_in_hand() {
+    let mut s = with_line();
+    s.keys("d");
+    let line = wave(s.page(0).center());
+    draw(&mut s, &line);
+    s.right_click(line[20]);
+    s.wait(0.5);
+    s.keys("escape");
+    s.wait(0.5);
+    let before = s.place(0, 0);
+    s.drag(line[20], line[20] + by(30., 60.));
+    let now = s.place(0, 0);
+    assert_eq!(s.items(0).len(), 1, "it was moved, and nothing was drawn");
+    assert!(is_near(now.left(), before.left() + px(30.), 1.) && is_near(now.top(), before.top() + px(60.), 1.));
 }
 
 #[test]
@@ -484,6 +556,7 @@ fn marked_text_can_still_be_edited() {
     assert!(s.is_holding() && !s.is_editing(), "the first click picks up the marker");
     s.click(at);
     assert!(s.is_editing() && !s.is_holding(), "the second one is for the text below");
+    assert!(!s.editor(|e, _, _| e.is_dragging()), "the mouse was released");
     let (before, after) = s.around_caret();
     assert!(before.starts_with("Signed on 1 Dec") && after.ends_with("ber in Paris"), "{before:?} {after:?}");
     s.type_text("X");
@@ -493,6 +566,13 @@ fn marked_text_can_still_be_edited() {
     s.click_with(at, NONE, 2);
     assert_eq!(s.selected_text().chars().filter(|c| *c != 'X').collect::<String>(), "December");
     s.keys("escape escape");
+    // A picture hides the text, so that stays as it is.
+    s.drop_files(&[picture("red.png", 120, 80, RED)], at);
+    for _ in 0..3 {
+        s.click(at);
+        assert!(s.is_holding() && !s.is_editing());
+    }
+    s.keys("escape");
     // Beside the letters, there's nothing below it.
     s.keys("h");
     let empty = s.page(0).center();
@@ -540,6 +620,12 @@ fn marker_can_be_moved_and_resized() {
     s.keys("cmd-z cmd-z");
     let back = s.place(0, 0);
     assert!(is_near(back.top(), before.top(), 0.5) && is_near(back.right(), before.right(), 0.5));
+    // What happens to the page afterwards shows as well.
+    s.drag(before.center(), before.center() + way);
+    s.act(pdf_app::RotateRight);
+    let place = s.place(0, 0);
+    assert!(place.size.height > place.size.width);
+    assert_eq!(color(&s.shot("marker-turned"), place.center()), YELLOW);
 }
 
 #[test]
