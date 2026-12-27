@@ -81,13 +81,13 @@ impl PageView {
     // Where things are
 
     /// From points from a page's top left to the window.
-    pub(super) fn from_view(&self, spot: &Spot, cx: &App) -> Affine {
+    pub(super) fn view_to_window(&self, spot: &Spot, cx: &App) -> Affine {
         Affine::translate(to_kurbo(spot.area.origin).to_vec2()) * Affine::scale(self.zoom(cx) as f64)
     }
 
     /// From a page to the window.
     pub(super) fn to_window(&self, spot: &Spot, cx: &App) -> Affine {
-        self.from_view(spot, cx) * spot.page.to_view()
+        self.view_to_window(spot, cx) * spot.page.to_view()
     }
 
     /// Tells the editor where its page is.
