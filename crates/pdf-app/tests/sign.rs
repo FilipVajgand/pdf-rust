@@ -320,3 +320,24 @@ fn the_menu_signs_too() {
     s.wait(1.);
     s.shot("nothing-to-sign");
 }
+
+#[test]
+fn a_long_list_can_be_scrolled() {
+    let folder = empty_folder();
+    let signatures = folder.join("signatures");
+    std::fs::create_dir_all(&signatures).unwrap();
+    for n in 1..=12 {
+        let line = format!(r#"{{"strokes":[[[0,0],[{},20]]],"width":2,"color":[0,0,0]}}"#, 20 * n);
+        std::fs::write(signatures.join(format!("{n}.json")), line).unwrap();
+    }
+    let mut s = started("", &folder);
+    sign(&mut s);
+    s.shot("many-signatures");
+    s.scroll(kept(2), 0., -2000., NONE);
+    s.shot("many-signatures-scrolled");
+    // "New signature…" is at the end, and the last one is above it.
+    s.click(point(kept(0).x, px(760. - 44. - 26. - 52.)));
+    s.wait(1.);
+    let width = s.items(0)[0].size.width;
+    assert!(is_near(px(width as f32), px(242.), 1.), "{width}");
+}

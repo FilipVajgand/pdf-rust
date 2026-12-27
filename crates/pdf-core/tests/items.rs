@@ -3,12 +3,11 @@
 mod common;
 
 use common::{Dice, PdfBuilder, open, pixel, text_page};
-use image::{DynamicImage, GrayImage, ImageEncoder, ImageFormat, RgbaImage, codecs, metadata::Orientation};
-
+use image::{DynamicImage, GrayImage, ImageEncoder, ImageFormat, RgbImage, RgbaImage, codecs, metadata::Orientation};
 use pdf_core::{
     Bitmap, Document, Edit, Item, NotAPicture, OpenError, Page, Picture, Source, draw, draw_item,
-    kurbo::{Point, Rect, Size, Vec2},
-    to_bytes,
+    kurbo::{Point, Rect, Shape, Size, Vec2},
+    smooth, to_bytes,
 };
 use std::{io::Cursor, sync::Arc, time::Instant};
 
@@ -126,6 +125,26 @@ fn a_picture_is_upright_on_a_turned_page() {
 }
 
 #[test]
+fn each_one_has_its_own_place() {
+    let mut d = blank();
+    let picture = read(&png(&quarters(40, 20)));
+    let areas = [(10.0, 10.0), (100.0, 10.0), (10.0, 60.0)].map(|at| Rect::from_origin_size(at, (60.0, 30.0)));
+    put(&mut d, 0, Item::picture(&picture), areas[0]);
+    let ink = Item::ink(&[vec![Point::new(0.0, 0.0), Point::new(60.0, 0.0)]], 10.0, BLUE);
+    let line = put(&mut d, 0, ink, areas[1]);
+    put(&mut d, 0, Item::picture(&picture), areas[2]);
+    let check = |page: &Page, line: [u8; 3]| {
+        let b = draw(page, 1.0, None).unwrap();
+        check_quarters(&b, 1.0, areas[0], [RED, GREEN, BLUE, YELLOW]);
+        check_quarters(&b, 1.0, areas[2], [RED, GREEN, BLUE, YELLOW]);
+        assert!(is_close(pixel(&b, 130.0, 25.0), line, 2), "{:?}", pixel(&b, 130.0, 25.0));
+    };
+    check(&d.pages[0], BLUE);
+    check(&d.pages[0].without(line), [255; 3]);
+    check(&saved(&d).pages[0], BLUE);
+}
+
+#[test]
 fn transparent_png() {
     let clear = |x: u32| if x < 20 { [0, 0, 0, 0] } else { [0, 0, 0, 128] };
     let picture = read(&png(&RgbaImage::from_fn(40, 20, |x, _| clear(x).into()).into()));
@@ -148,6 +167,23 @@ fn a_photo_keeps_its_data() {
     let mut d = blank();
     put(&mut d, 0, Item::picture(&read(&png(&quarters(40, 20)))), Rect::new(0.0, 0.0, 80.0, 40.0));
     assert_eq!(pictures(&to_bytes(&d).unwrap()).len(), 1);
+}
+
+#[test]
+fn a_photo_doesnt_say_where_it_was_taken() {
+    let photo = jpeg(&quarters(64, 32));
+    let note = |kind: u8, text: &[u8]| {
+        let length = (text.len() as u16 + 2).to_be_bytes();
+        [&[0xff, kind], &length[..], text].concat()
+    };
+    // From the camera, from Photoshop, and a comment.
+    let notes = [(0xe1, &b"Exif\0\0 N 44 48 E 20 27"[..]), (0xed, b"Photoshop 3.0 N 44 48"), (0xfe, b"at N 44 48")];
+    let notes = notes.map(|(kind, text)| note(kind, text)).concat();
+    let told = [&photo[..2], &notes, &photo[2..]].concat();
+    let mut d = blank();
+    put(&mut d, 0, Item::picture(&read(&told)), Rect::new(0.0, 0.0, 80.0, 40.0));
+    let [one] = &pictures(&to_bytes(&d).unwrap())[..] else { panic!("one picture") };
+    assert!(one.content == photo, "only the notes are gone");
 }
 
 /// Adds a note to a photo that says how the camera was held.
@@ -221,18 +257,75 @@ fn all_kinds_of_pixels() {
 
 #[test]
 fn colours_stay_what_they_are() {
-    // Photos from an iPhone and screenshots describe their colours like this.
-    let profile = std::fs::read("/System/Library/ColorSync/Profiles/Display P3.icc").unwrap();
-    let image = RgbaImage::from_pixel(8, 8, [200, 60, 40, 255].into());
-    let mut file = vec![];
-    let mut encoder = codecs::png::PngEncoder::new(&mut file);
-    encoder.set_icc_profile(profile).unwrap();
-    encoder.write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8).unwrap();
+    let red = |profile: &str| {
+        let profile = std::fs::read(format!("/System/Library/ColorSync/Profiles/{profile}.icc")).unwrap();
+        let image = RgbaImage::from_pixel(8, 8, [200, 60, 40, 255].into());
+        let mut file = vec![];
+        let mut encoder = codecs::png::PngEncoder::new(&mut file);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder.write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8).unwrap();
+        let mut d = blank();
+        put(&mut d, 0, Item::picture(&read(&file)), Rect::new(0.0, 0.0, 80.0, 80.0));
+        pixel(&draw(&saved(&d).pages[0], 1.0, None).unwrap(), 40.0, 40.0)
+    };
+    // Photos from an iPhone and screenshots describe their colours like this. These are the names that the same red
+    // has on ordinary screens.
+    let found = red("Display P3");
+    assert!(is_close(found, [218, 43, 28], 6), "{found:?}");
+    // One for another kind of picture doesn't mean anything.
+    let found = red("Generic CMYK Profile");
+    assert!(is_close(found, [200, 60, 40], 2), "{found:?}");
+}
+
+#[test]
+fn photos_for_print() {
+    // It has four colours for each pixel, and in the file they're the other way round.
+    let photo = common::editing::sample("print-colours.jpg");
     let mut d = blank();
-    put(&mut d, 0, Item::picture(&read(&file)), Rect::new(0.0, 0.0, 80.0, 80.0));
+    let area = Rect::new(20.0, 10.0, 100.0, 90.0);
+    put(&mut d, 0, Item::picture(&read(&photo)), area);
     let b = draw(&saved(&d).pages[0], 1.0, None).unwrap();
-    // The same red with the names it has on ordinary screens.
-    assert!(is_close(pixel(&b, 40.0, 40.0), [218, 43, 28], 6), "{:?}", pixel(&b, 40.0, 40.0));
+    let is_mostly = |x: f64, y: f64, wanted: [bool; 3]| {
+        let found = pixel(&b, area.x0 + x * 80.0, area.y0 + y * 80.0);
+        (0..3).all(|i| if wanted[i] { found[i] > 150 } else { found[i] < 120 })
+    };
+    assert!(is_mostly(0.25, 0.25, [true, false, false]) && is_mostly(0.75, 0.25, [false, true, false]));
+    assert!(is_mostly(0.25, 0.75, [false, false, true]) && is_mostly(0.75, 0.75, [true, true, false]));
+}
+
+/// A PNG that shows a rough picture first, for slow connections.
+fn interlaced(image: &RgbImage) -> Vec<u8> {
+    let mut rows = vec![];
+    for (x, y, wide, tall) in
+        [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    {
+        for y in (y..image.height()).step_by(tall) {
+            rows.push(0);
+            (x..image.width()).step_by(wide).for_each(|x| rows.extend(image.get_pixel(x, y).0));
+        }
+    }
+    let mut packed = lopdf::Stream::new(Default::default(), rows);
+    packed.compress().unwrap();
+    let checksum = |data: &[u8]| {
+        !data.iter().fold(!0u32, |sum, byte| {
+            (0..8).fold(sum ^ *byte as u32, |sum, _| if sum & 1 == 1 { sum >> 1 ^ 0xedb8_8320 } else { sum >> 1 })
+        })
+    };
+    let part = |kind: &[u8], data: &[u8]| {
+        let all = [kind, data].concat();
+        [&(data.len() as u32).to_be_bytes(), &all[..], &checksum(&all).to_be_bytes()].concat()
+    };
+    let size = [image.width().to_be_bytes(), image.height().to_be_bytes()].concat();
+    let head = [&size[..], &[8, 2, 0, 0, 1]].concat();
+    [&b"\x89PNG\r\n\x1a\n"[..], &part(b"IHDR", &head), &part(b"IDAT", &packed.content), &part(b"IEND", b"")].concat()
+}
+
+#[test]
+fn interlaced_png() {
+    let mut d = blank();
+    let area = Rect::new(20.0, 10.0, 180.0, 90.0);
+    put(&mut d, 0, Item::picture(&read(&interlaced(&quarters(40, 20).to_rgb8()))), area);
+    check_quarters(&draw(&saved(&d).pages[0], 1.0, None).unwrap(), 1.0, area, [RED, GREEN, BLUE, YELLOW]);
 }
 
 #[test]
@@ -348,6 +441,9 @@ fn drawings_have_no_corners() {
     let b = draw(&d.pages[0], 4.0, None).unwrap();
     assert_eq!(pixel(&b, 89.5 * 4.0, 30.5 * 4.0), [255; 3], "a sharp corner");
     assert_eq!(pixel(&b, 50.0 * 4.0, 30.0 * 4.0), [0; 3], "it begins where the pointer did");
+    // Some programs leave out lines without any length, so a dot has one.
+    let dot = smooth(&[Point::new(5.0, 5.0)]).bounding_box();
+    assert!(dot.width() > 0.0 && dot.width() < 0.05);
 }
 
 // Where they are

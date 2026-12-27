@@ -21,7 +21,7 @@ use lopdf::{Dictionary, Object, ObjectId, Stream};
 use marks::Painted;
 use names::Names;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     sync::Arc,
 };
@@ -82,7 +82,7 @@ fn work_out(page: &Page) -> Result<Option<Arc<Delta>>, EditError> {
         removed: HashSet::new(),
         painted: BTreeMap::new(),
         notes: BTreeMap::new(),
-        pictures: HashMap::new(),
+
         shared: BTreeMap::new(),
     };
     for edit in page.edits() {
@@ -113,8 +113,7 @@ struct Changes<'a> {
     painted: BTreeMap<(usize, usize), Painted>,
     /// The areas of links that changed. `None` for those that are gone.
     notes: BTreeMap<usize, Vec<Option<[Point; 4]>>>,
-    /// The objects of pictures that are used here.
-    pictures: HashMap<u64, ObjectId>,
+
     shared: BTreeMap<ObjectId, (u64, u8)>,
 }
 

@@ -126,7 +126,12 @@ impl Workspace {
                 let this = this.clone();
                 move |open, window, cx| this.update(cx, |w, cx| w.sign(*open, window, cx))
             })
-            .content(move |_, _, cx| this.update(cx, |w, cx| w.signatures(cx).into_any_element()))
+            .content(move |_, window, cx| {
+                // Below the button, with some room to the edge of the window.
+                let room = window.viewport_size().height - px(120.);
+                let list = this.update(cx, |w, cx| w.signatures(cx).into_any_element());
+                div().id("signatures").max_h(room).overflow_y_scroll().child(list)
+            })
     }
 
     /// Shows the signatures, or asks for one if there are none yet.

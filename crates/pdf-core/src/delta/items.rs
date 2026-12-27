@@ -34,11 +34,8 @@ impl Changes<'_> {
         self.changed(0).on_top.extend(out);
     }
 
-    /// The object for a picture. A page needs only one, no matter how often the picture is on it.
+    /// The object for a picture. In the file there's only one, no matter how often the picture is used.
     fn picture(&mut self, picture: &Picture) -> ObjectId {
-        if let Some(known) = self.pictures.get(&picture.id) {
-            return *known;
-        }
         let mut image = picture.image.clone();
         if let Some(mask) = &picture.mask {
             image.dict.set("SMask", self.part(picture, 1, mask.clone()));
@@ -47,9 +44,7 @@ impl Changes<'_> {
             let profile = self.part(picture, 2, profile.clone());
             image.dict.set("ColorSpace", vec!["ICCBased".into(), profile.into()]);
         }
-        let id = self.part(picture, 0, image);
-        self.pictures.insert(picture.id, id);
-        id
+        self.part(picture, 0, image)
     }
 
     fn part(&mut self, picture: &Picture, part: u8, stream: Stream) -> ObjectId {

@@ -68,6 +68,10 @@ fn check(found: &RgbaImage, (width, height): (u32, u32), what: &str) {
     }
     let area = found.width() * found.height();
     assert!(paper * 1000 < area, "{what}: {paper} spots of {area} are left of the paper");
+    // The edges of a line are half transparent, and not half as dark, so that they look right on any colour.
+    let edges = || found.pixels().filter(|p| (90..200).contains(&p.0[3]));
+    let light = edges().filter(|p| p.0[0] > 120).count();
+    assert!(light * 10 < edges().count(), "{what}: {light} of {} edges are light", edges().count());
     assert!(inked > 100 && lost * 50 < inked, "{what}: {lost} of {inked} are gone");
     assert!(wrong * 20 < inked, "{what}: {wrong} of {inked} have another colour");
 }
@@ -126,12 +130,15 @@ fn a_signature_without_paper_is_only_cut() {
 
 #[test]
 fn other_pictures_stay_as_they_are() {
-    // A photo of something else, a logo on a dark ground, and an empty sheet.
+    // A photo of something else, a logo on a dark ground and one on white, and an empty sheet with a crease.
     let mut dice = Dice(5);
     let scene = RgbImage::from_fn(300, 200, |x, y| [(x / 2) as u8, (y + 20) as u8, dice.roll(200) as u8].into());
     let logo = RgbImage::from_fn(300, 200, |x, _| if x % 60 < 40 { [20, 20, 60] } else { [240, 200, 0] }.into());
-    let blank = RgbImage::from_pixel(300, 200, [250; 3].into());
-    for (what, image) in [("scene", scene), ("logo", logo), ("blank", blank)] {
+    let stripes = RgbImage::from_fn(300, 200, |x, _| if x % 8 < 4 { [20, 20, 60] } else { [255; 3] }.into());
+    let sheet = RgbImage::from_fn(300, 200, |x, _| {
+        [250 - dice.roll(8) as u8 - if (140..143).contains(&x) { 20 } else { 0 }; 3].into()
+    });
+    for (what, image) in [("scene", scene), ("logo", logo), ("stripes", stripes), ("sheet", sheet)] {
         let found = found(&encoded(image.clone(), ImageFormat::Png));
         assert_eq!(found.dimensions(), (300, 200), "{what}");
         assert!(DynamicImage::from(found).to_rgb8() == image, "{what}");
