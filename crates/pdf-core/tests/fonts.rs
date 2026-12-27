@@ -3,7 +3,7 @@
 mod common;
 
 use common::{PdfBuilder, bytes, for_each_real_file, poppler_text};
-use lopdf::{Dictionary, Object, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, Stream, content::Content, dictionary};
 use pdf_core::{
     Align, Color, Embedded, FontUse, Measure, NewObjects, PageFonts, PageText, Source, Style, Swap, TextBox, installed,
     kurbo::Affine, layout, may_embed,
@@ -65,6 +65,37 @@ fn letters_in_the_file_are_used() {
     // The new 2 is as wide as the one in 2026.
     let l = layout(&b, &f);
     assert!((l.lines[0].at[11].width - l.lines[0].at[22].width).abs() < 1e-6);
+}
+
+#[test]
+fn letters_from_other_pages_need_a_width() {
+    // The page has just the first letter of "Lease agreement", so the others are only in its font.
+    let page = |widths: &[i64]| {
+        let mut doc = Document::load_mem(include_bytes!("files/chrome-letter.pdf")).unwrap();
+        let id = doc.page_iter().next().unwrap();
+        let content = Content::decode(&doc.get_page_content(id)).unwrap();
+        let first =
+            |operator: &str| content.operations.iter().find(|o| o.operator == operator).unwrap().operands.clone();
+        let (font, letters) = (first("Tf"), first("Tj"));
+        let (font, code) = (font[0].as_name().unwrap(), &letters[0].as_str().unwrap()[..2]);
+        let content =
+            format!("BT /{} 20 Tf 72 700 Td <{:02x}{:02x}> Tj ET", String::from_utf8_lossy(font), code[0], code[1]);
+        doc.change_page_content(id, content.into_bytes()).unwrap();
+        for object in doc.objects.values_mut() {
+            if let Ok(font) = object.as_dict_mut()
+                && font.has(b"CIDSystemInfo")
+            {
+                font.set("W", widths.iter().map(|&n| n.into()).collect::<Vec<Object>>());
+            }
+        }
+        let f = PageFonts::new(&Source::from_bytes("letter.pdf", bytes(doc), None).unwrap(), 0);
+        let mut b = boxed(f.text(), "L");
+        f.type_in(&mut b, 1..1, "ease", None);
+        written_with(&b)
+    };
+    assert_eq!(page(&[0, 65_535, 600]), words(&[("Lease", "file")]));
+    assert_eq!(page(&[0, 4_294_967_295, 600]), words(&[("Lease", "file")]), "an absurd number does no harm");
+    assert_eq!(page(&[65_000, 65_535, 600]), words(&[("Lease", "HelveticaNeue-Bold")]));
 }
 
 #[test]

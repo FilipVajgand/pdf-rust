@@ -556,16 +556,16 @@ impl Loaded<'_> {
         let Some(widths) = inner.get::<Array<'_>>("W").filter(|_| by_number) else { return true };
         let mut items = widths.iter::<Object<'_>>();
         while let Some(Object::Number(first)) = items.next() {
-            let first = first.as_f64() as u32;
+            let first = first.as_f64() as u64;
             let last = match items.next() {
-                Some(Object::Array(some)) => first + some.raw_iter().count() as u32,
+                Some(Object::Array(some)) => first.saturating_add(some.raw_iter().count() as u64),
                 Some(Object::Number(last)) => {
                     items.next();
-                    last.as_f64() as u32 + 1
+                    (last.as_f64() as u64).saturating_add(1)
                 }
                 _ => return false,
             };
-            if (first..last).contains(&code.value) {
+            if (first..last).contains(&code.value.into()) {
                 return true;
             }
         }
