@@ -5,7 +5,7 @@ mod common;
 use common::{Dice, PdfBuilder, open, pixel, text_page};
 use image::{DynamicImage, GrayImage, ImageEncoder, ImageFormat, RgbImage, RgbaImage, codecs, metadata::Orientation};
 use pdf_core::{
-    Bitmap, Document, Edit, Item, NotAPicture, OpenError, Page, Picture, Source, draw, draw_item,
+    Bitmap, Document, Edit, Item, NotAPicture, OpenError, Page, Picture, Source, What, draw, draw_item,
     kurbo::{Point, Rect, Shape, Size, Vec2},
     smooth, to_bytes,
 };
@@ -55,6 +55,11 @@ fn read(file: &[u8]) -> Arc<Picture> {
 fn put(d: &mut Document, page: usize, item: Item, area: Rect) -> usize {
     let item = item.placed(&d.pages[page], area);
     d.set_edit(d.pages[page].id, None, Some(Edit::Item(item)))
+}
+
+/// The same for something that already has its place.
+fn put_as_it_is(d: &mut Document, item: Item) -> usize {
+    d.set_edit(d.pages[0].id, None, Some(Edit::Item(item)))
 }
 
 fn is_close(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
@@ -439,6 +444,37 @@ fn a_drawing_goes_through_its_points() {
 }
 
 #[test]
+fn a_drawing_is_where_it_was_drawn() {
+    let mut d = blank();
+    let to_view = d.pages[0].to_view();
+    let points: Vec<Point> = wave().iter().map(|p| to_view.inverse() * *p).collect();
+    put_as_it_is(&mut d, Item::ink(&[points], 3.0, GREEN));
+    let b = draw(&d.pages[0], 4.0, None).unwrap();
+    assert!(wave().iter().all(|p| is_close(pixel(&b, p.x * 4.0, p.y * 4.0), GREEN, 3)));
+}
+
+#[test]
+fn a_change_can_be_shown_before_its_made() {
+    let mut d = blank();
+    let area = Rect::new(20.0, 20.0, 80.0, 50.0);
+    let line = |color| Item::ink(&[vec![Point::new(0.0, 0.0), Point::new(90.0, 60.0)]], 8.0, color);
+    put(&mut d, 0, Item::picture(&read(&png(&quarters(40, 20)))), area);
+    put(&mut d, 0, line(RED), area);
+    let (page, new) = (d.pages[0].clone(), line(BLUE).placed(&d.pages[0], area));
+    let picture = |page: &Page| draw(page, 2.0, None).unwrap().bgra;
+    // In its place: the line is still above the picture. With another one on top, that's the last.
+    for slot in [0, 1, 2] {
+        let slot = Some(slot).filter(|slot| *slot < 2);
+        let shown = page.with(slot, Edit::Item(new.clone()));
+        let mut d = d.clone();
+        d.set_edit(page.id, slot, Some(Edit::Item(new.clone())));
+        assert_eq!(shown.edits().len(), d.pages[0].edits().len());
+        assert!(picture(&shown) == picture(&d.pages[0]) && picture(&shown) != picture(&page), "{slot:?}");
+    }
+    assert_eq!(page.edits().len(), 2, "the page itself is as it was");
+}
+
+#[test]
 fn drawings_have_no_corners() {
     // The pointer is only seen now and then, so there are corners between the places.
     let square = [(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)].map(Point::from);
@@ -452,6 +488,39 @@ fn drawings_have_no_corners() {
     // Some programs leave out lines without any length, so a dot has one.
     let dot = smooth(&[Point::new(5.0, 5.0)]).bounding_box();
     assert!(dot.width() > 0.0 && dot.width() < 0.05);
+}
+
+#[test]
+fn colour_and_thickness_can_be_changed() {
+    let mut d = blank();
+    // It's a bit larger than it was drawn, and its lines are thicker, too.
+    let ink = Item::ink(&[wave()], 2.0, RED);
+    let ink = ink.clone().placed(&d.pages[0], Rect::from_origin_size((20.0, 10.0), ink.size * 1.25));
+    assert_eq!((ink.color(), ink.line_width().map(|w| (w * 1e6).round())), (Some(RED), Some(2.5e6)));
+    let new = ink.with_color(BLUE).with_line_width(8.0);
+    assert_eq!((new.color(), new.line_width().map(|w| (w * 1e6).round())), (Some(BLUE), Some(8e6)));
+    // The line is where it was.
+    let points = |item: &Item| match &item.what {
+        What::Ink(ink) => ink.strokes[0].iter().map(|p| item.frame * *p).collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+    assert!(points(&ink).iter().zip(points(&new)).all(|(a, b)| a.distance(b) < 1e-9));
+    let (slot, places) = (put_as_it_is(&mut d, new.clone()), points(&ink));
+    let on_page = d.pages[0].to_view();
+    let b = draw(&d.pages[0], 4.0, None).unwrap();
+    for p in places.iter().map(|p| on_page * *p) {
+        assert!(is_close(pixel(&b, p.x * 4.0, p.y * 4.0), BLUE, 3), "{p:?}");
+        assert!(is_close(pixel(&b, p.x * 4.0, (p.y + 3.4) * 4.0), BLUE, 3), "not thick enough at {p:?}");
+    }
+    assert_eq!(slot, 0);
+    // Pictures have neither, and marker has no lines.
+    let picture = Item::picture(&read(&png(&quarters(4, 4))));
+    assert_eq!((picture.color(), picture.line_width()), (None, None));
+    assert_eq!((picture.with_color(RED), picture.with_line_width(3.0)), (picture.clone(), picture));
+    let corners = [(20.0, 20.0), (60.0, 20.0), (60.0, 30.0), (20.0, 30.0)].map(Point::from);
+    let marker = Item::highlight(&[corners], YELLOW);
+    assert_eq!((marker.color(), marker.line_width()), (Some(YELLOW), None));
+    assert_eq!((marker.with_color(RED), marker.with_line_width(3.0)), (Item::highlight(&[corners], RED), marker));
 }
 
 // Where they are
@@ -583,5 +652,21 @@ fn files_for_other_programs() {
     let ink = Item::ink(&[wave(), vec![Point::new(180.0, 20.0)]], 3.0, [20, 40, 160]);
     let area = Rect::from_origin_size((100.0, 300.0), ink.size * 2.0);
     put(&mut d, 0, ink, area);
+    // Marker over the title, over the photo, and over other marker.
+    let marker = |r: Rect, color| {
+        let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(Point::from);
+        Edit::Item(Item::highlight(&[corners], color))
+    };
+    let page = d.pages[0].id;
+    for (r, color) in [
+        (Rect::new(60.0, 690.0, 200.0, 730.0), [255, 235, 59]),
+        (Rect::new(320.0, 560.0, 420.0, 660.0), [150, 215, 255]),
+        (Rect::new(360.0, 500.0, 460.0, 600.0), [255, 175, 210]),
+    ] {
+        d.set_edit(page, None, Some(marker(r, color)));
+    }
     std::fs::write(folder.join("items.pdf"), to_bytes(&d).unwrap()).unwrap();
+    let b = draw(&d.pages[0], 2.0, None).unwrap();
+    let rgb = b.bgra.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b]).collect();
+    RgbImage::from_raw(b.width, b.height, rgb).unwrap().save(folder.join("items.png")).unwrap();
 }

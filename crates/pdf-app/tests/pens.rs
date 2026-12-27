@@ -600,3 +600,53 @@ fn without_a_page_theres_nothing_to_mark() {
     s.act(pdf_app::Highlight);
     assert_eq!(s.view(|v, _| v.tool()), Tool::EditText);
 }
+
+/// How long it takes from moving the mouse until the marker, or the line, is on screen, on a page of every real file.
+/// This is slower than the app, because everything runs one after the other here.
+#[test]
+#[ignore = "only prints times: cargo test -p pdf-app --release --test pens -- --ignored --nocapture"]
+fn marking_time() {
+    let mut times: [Vec<(f64, String)>; 2] = Default::default();
+    let mut dice = common::pdf::Dice(7);
+    for (name, bytes) in common::pdf::real_files() {
+        let Ok(source) = pdf_core::Source::from_bytes(&name, bytes, None) else { continue };
+        let mut document = pdf_core::Document::default();
+        let ids = document.insert(0, &source);
+        let page = document.only(&[ids[dice.roll(ids.len())]]);
+        let boxes = page.pages[0].boxes();
+        if boxes.is_empty() {
+            continue;
+        }
+        let mut s = Screen::new(&[file("one.pdf", &pdf_core::to_bytes(&page).unwrap())]);
+        let (id, b) = (s.page_id(0), dice.pick(&boxes));
+        let place = |s: &mut Screen, x: f64| {
+            let at = b.text.frame * kurbo::Point::new(b.bounds.x0 + b.bounds.width() * x, b.bounds.center().y);
+            s.view(|v, cx| v.position_of(id, at, cx)).unwrap()
+        };
+        let (seen, middle) = (s.pages().center(), place(&mut s, 0.5));
+        s.scroll(seen, 0., f32::from(seen.y - middle.y), NONE);
+        for (n, key) in ["h", "d"].into_iter().enumerate() {
+            s.keys(key);
+            let at = place(&mut s, 0.02);
+            s.press(at, NONE, 1);
+            let mut own: Vec<f64> = vec![];
+            for step in 1..=9 {
+                let (position, pressed_button) = (place(&mut s, 0.02 + 0.1 * step as f64), Some(MouseButton::Left));
+                let step = MouseMoveEvent { position, pressed_button, modifiers: NONE }.to_platform_input();
+                let start = std::time::Instant::now();
+                s.cx.update_window(s.window, |_, window, cx| window.dispatch_event(step, cx)).unwrap();
+                s.cx.run_until_parked();
+                own.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            s.keys("escape");
+            own.sort_by(f64::total_cmp);
+            times[n].push((own[4], name.clone()));
+        }
+    }
+    for (what, mut times) in ["marker", "pen"].into_iter().zip(times) {
+        times.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let at = |part: f64| times[((times.len() - 1) as f64 * part) as usize].0;
+        println!("{what}, {} pages: half within {:.1} ms, 9 of 10 within {:.1} ms", times.len(), at(0.5), at(0.9));
+        times.iter().rev().take(4).for_each(|(ms, name)| println!("{ms:6.1} ms  {name}"));
+    }
+}

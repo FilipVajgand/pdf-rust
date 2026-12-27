@@ -152,6 +152,19 @@ fn a_word() {
     assert_eq!(word_at(&boxes(&o), Point::new(x0 + 20., y + 40.)), None);
 }
 
+#[test]
+fn a_line_above_large_letters() {
+    let (large, small) = ("BT /F1 150 Tf 40 50 Td (DRAFT) Tj ET ", "BT /F1 12 Tf 90 100 Td (Signed in Paris) Tj ET ");
+    for content in [[large, small], [small, large]] {
+        let o = page(&content.concat());
+        assert_eq!(boxes(&o).len(), 2);
+        let (x0, _, y) = find(o.f.text(), "in");
+        assert_areas(word_at(&boxes(&o), Point::new(x0 + 2., y + 3.)), &[around(&o, "in", 12.)]);
+        let areas = letters_between(&boxes(&o), first(&o, "Signed"), last(&o, "Paris"));
+        assert_areas(areas, &[around(&o, "Signed in Paris", 12.)]);
+    }
+}
+
 /// Puts marker on the first page of a document.
 fn mark(d: &mut Document, areas: &[[Point; 4]], color: [u8; 3]) {
     let edit = Edit::Item(Item::highlight(areas, color));

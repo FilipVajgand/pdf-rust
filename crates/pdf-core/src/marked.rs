@@ -65,7 +65,7 @@ impl PageBox {
     fn chars_at(&self, at: Point) -> Range<usize> {
         let at = self.text.frame.inverse() * at;
         match self.arranged.char_near(at) {
-            Some((i, off)) if off == 0.0 => i..i + 1,
+            Some((i, 0.0)) => i..i + 1,
             _ => {
                 let place = self.arranged.nearest(&self.text, at).index;
                 place..place
