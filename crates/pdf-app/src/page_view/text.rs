@@ -26,6 +26,12 @@ pub struct Boxes {
     _finding: Task<()>,
 }
 
+impl Boxes {
+    pub fn known(page: &Arc<Page>, found: Vec<PageBox>) -> Self {
+        Self { page: page.clone(), found, is_ready: true, _finding: Task::ready(()) }
+    }
+}
+
 /// A text box: its page, and its place among that page's boxes.
 pub type BoxAt = (PageId, usize);
 
@@ -38,7 +44,7 @@ impl PageView {
     }
 
     /// Starts editing a text box. If it has no slot yet, it gets one with the first change.
-    fn edit(
+    pub(super) fn edit(
         &mut self,
         page: &Arc<Page>,
         slot: Option<usize>,
@@ -63,6 +69,7 @@ impl PageView {
 
     /// Ends editing. The text stays the way it is now.
     pub fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = None;
         let Some(editor) = self.editor.take() else { return };
         self.bar.update(cx, |bar, cx| bar.follow(None, cx));
         if editor.read(cx).focus.is_focused(window) {
@@ -205,16 +212,15 @@ impl PageView {
     }
 
     /// Finds the boxes of the page at `at` right now, if they aren't known yet.
-    fn find_boxes_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn find_boxes_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(page) = self.spot_at(at, cx).map(|spot| spot.page) else { return };
         if !self.boxes.get(&page.id).is_some_and(|b| b.is_ready && Arc::ptr_eq(&b.page, &page)) {
-            let found = page.boxes();
-            self.boxes.insert(page.id, Boxes { page, found, is_ready: true, _finding: Task::ready(()) });
+            self.boxes.insert(page.id, Boxes::known(&page, page.boxes()));
         }
     }
 
     /// The box at a position in the window. The changed ones are on top. Among the others, the smallest counts.
-    fn box_at(&self, at: Point<Pixels>, cx: &App) -> Option<BoxAt> {
+    pub(super) fn box_at(&self, at: Point<Pixels>, cx: &App) -> Option<BoxAt> {
         let spot = self.spot_at(at, cx)?;
         let to_window = self.to_window(&spot, cx);
         let is_hit = |b: &PageBox| {
@@ -225,6 +231,12 @@ impl PageView {
         let boxes = self.boxes.get(&spot.page.id)?.found.iter().enumerate().filter(|(_, b)| is_hit(b));
         let order = |a: &PageBox, b: &PageBox| b.slot.cmp(&a.slot).then(size(a).total_cmp(&size(b)));
         boxes.min_by(|(_, a), (_, b)| order(a, b)).map(|(n, _)| (spot.page.id, n))
+    }
+
+    /// The version of a page whose boxes are known, and those.
+    pub(super) fn boxes_of(&self, page: PageId) -> (Arc<Page>, &[PageBox]) {
+        let boxes = &self.boxes[&page];
+        (boxes.page.clone(), &boxes.found)
     }
 
     /// The box below the pointer, and what the pointer looks like there.
@@ -252,14 +264,11 @@ impl PageView {
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = event.position;
-        if !self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some()) {
-            self.finish(window, cx);
-            self.find_boxes_at(at, cx);
-            if let Some((page, n)) = self.box_at(at, cx) {
-                let (page, b) = (self.boxes[&page].page.clone(), self.boxes[&page].found[n].clone());
-                self.edit(&page, b.slot, (*b.text).clone(), window, cx);
-            }
+        let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
+        if event.modifiers.shift && !is_in_editor && self.choose(at, window, cx) {
+            return;
         }
+        self.start_editing(at, window, cx);
         if let Some(editor) = self.editor.clone() {
             window.focus(&editor.read(cx).focus.clone(), cx);
             editor.update(cx, |e, cx| e.press(event, cx));
@@ -269,6 +278,20 @@ impl PageView {
         }
         if let Some((page, _)) = self.page_at(at, cx) {
             self.project.update(cx, |p, cx| p.look_at(page, cx));
+        }
+    }
+
+    /// Edits the box at a position, or none if there isn't one.
+    pub(super) fn start_editing(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some()) {
+            return;
+        }
+        self.finish(window, cx);
+        self.find_boxes_at(at, cx);
+        if let Some((page, n)) = self.box_at(at, cx) {
+            let (page, found) = self.boxes_of(page);
+            let b = found[n].clone();
+            self.edit(&page, b.slot, (*b.text).clone(), window, cx);
         }
     }
 
@@ -328,11 +351,17 @@ pub fn pointer(view: Entity<PageView>) -> impl IntoElement {
         window.on_mouse_event({
             let (view, hitbox) = (view.clone(), hitbox.clone());
             move |event: &MouseDownEvent, phase, window, cx| {
-                if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
-                    view.update(cx, |view, cx| view.pressed(event, window, cx));
-                    // The keyboard is where it belongs already.
-                    window.prevent_default();
+                if !phase.bubble() || !hitbox.is_hovered(window) {
+                    return;
                 }
+                match event.button {
+                    MouseButton::Left => view.update(cx, |view, cx| view.pressed(event, window, cx)),
+                    // The menu itself opens right after this.
+                    MouseButton::Right => view.update(cx, |view, cx| view.right_clicked(event.position, window, cx)),
+                    _ => return,
+                }
+                // The keyboard is where it belongs already.
+                window.prevent_default();
             }
         });
         window.on_mouse_event({

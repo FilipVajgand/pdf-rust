@@ -170,6 +170,10 @@ impl TextEditor {
         &self.text
     }
 
+    pub fn slot(&self) -> Option<usize> {
+        self.slot
+    }
+
     pub fn caret(&self) -> Caret {
         self.caret
     }
@@ -185,6 +189,15 @@ impl TextEditor {
     /// It covers other text, or isn't all on the page.
     pub fn is_in_the_way(&self) -> bool {
         self.in_the_way
+    }
+
+    /// Whether this is the box that's being edited.
+    pub fn is(&self, b: &PageBox) -> bool {
+        match (&b.text.from, &self.text.from) {
+            (Some(a), Some(b)) => a.letters == b.letters,
+            (None, None) => b.slot == self.slot,
+            _ => false,
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -206,12 +219,7 @@ impl TextEditor {
     }
 
     fn look_around(&mut self) {
-        let is_other = |b: &PageBox| match (&b.text.from, &self.text.from) {
-            (Some(a), Some(b)) => a.letters != b.letters,
-            (None, None) => b.slot != self.slot,
-            _ => true,
-        };
-        let others: Vec<PageBox> = self.seen.boxes().into_iter().filter(is_other).collect();
+        let others: Vec<PageBox> = self.seen.boxes().into_iter().filter(|b| !self.is(b)).collect();
         self.in_the_way = self.seen.is_in_the_way(&self.text, &self.arranged, &others);
     }
 
@@ -584,6 +592,16 @@ impl TextEditor {
         cx.notify();
     }
 
+    /// A right click. The caret goes there, unless that's on what's selected already.
+    pub fn aim(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let at = self.to_screen().inverse() * to_kurbo(at);
+        let mut selected = self.arranged.selection(&self.text, self.selected()).into_iter();
+        if !self.is_box_selected && !selected.any(|area| area.contains(at)) {
+            self.go(self.arranged.nearest(&self.text, at), false, cx);
+            self.reveal = false;
+        }
+    }
+
     /// What a click, double click or triple click selects.
     fn unit(&self, clicks: usize, at: kurbo::Point) -> Range<usize> {
         let place = self.arranged.nearest(&self.text, at);
@@ -666,7 +684,7 @@ impl TextEditor {
         cx.notify();
     }
 
-    fn select_box(&mut self, cx: &mut Context<Self>) {
+    pub fn select_box(&mut self, cx: &mut Context<Self>) {
         (self.is_box_selected, self.anchor, self.marked) = (true, self.caret.index, None);
         cx.notify();
     }

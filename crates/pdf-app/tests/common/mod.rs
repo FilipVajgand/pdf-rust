@@ -200,6 +200,13 @@ impl Screen {
         }
     }
 
+    pub fn right_click(&mut self, position: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+        self.move_to(position, None);
+        self.send(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false });
+        self.send(MouseUpEvent { button, position, modifiers, click_count: 1 });
+    }
+
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         self.press(from, Modifiers::default(), 1);
         for step in 1..=4 {

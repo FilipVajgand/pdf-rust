@@ -201,6 +201,14 @@ impl Project {
         place
     }
 
+    /// Puts others in the place of some changes of a page. Returns the slot of the first.
+    pub fn replace(&mut self, page: PageId, slots: &[usize], new: Vec<Edit>, cx: &mut Context<Self>) -> usize {
+        let mut first = 0;
+        self.history.change(None, |d| first = d.replace(page, slots, new));
+        cx.notify();
+        first
+    }
+
     /// Whether you haven't heard of this yet. You'll only be told once that one font stands in for another.
     pub fn is_news(&mut self, swap: &Swap) -> bool {
         swap.to.as_ref().is_none_or(|to| self.swaps.insert((swap.from.clone(), to.clone())))

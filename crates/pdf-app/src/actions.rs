@@ -29,6 +29,10 @@ actions!(
         Italic,
         Larger,
         Smaller,
+        SplitBox,
+        JoinBoxes,
+        DeleteBoxes,
+        ReleaseBoxes,
         Minimize,
         Hide,
         HideOthers,
@@ -40,6 +44,8 @@ actions!(
 const WINDOW: &str = "Workspace";
 /// Shortcuts with this context only work after a click in the page list.
 pub const PAGE_LIST: &str = "PageList";
+/// The same for the pages themselves.
+pub const PAGES: &str = "Pages";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -59,6 +65,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", NextPage, Some(PAGE_LIST)),
         KeyBinding::new("up", PageAbove, Some(PAGE_LIST)),
         KeyBinding::new("down", PageBelow, Some(PAGE_LIST)),
+        KeyBinding::new("backspace", DeleteBoxes, Some(PAGES)),
+        KeyBinding::new("delete", DeleteBoxes, Some(PAGES)),
+        KeyBinding::new("escape", ReleaseBoxes, Some(PAGES)),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),

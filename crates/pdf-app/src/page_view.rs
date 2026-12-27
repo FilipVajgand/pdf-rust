@@ -1,9 +1,11 @@
 //! The pages in the middle of the window, one below the other.
 
+mod choose;
 mod text;
 
 use crate::{
     Project, TextEditor,
+    actions::PAGES,
     format_bar::FormatBar,
     look::Look,
     project::ProjectEvent,
@@ -11,6 +13,7 @@ use crate::{
     shapes::{paint_frame, to_gpui, to_kurbo},
 };
 use gpui::{prelude::FluentBuilder, *};
+use gpui_component::menu::ContextMenuExt;
 use pdf_core::{
     Page, PageId,
     kurbo::{self, Affine},
@@ -46,6 +49,8 @@ pub struct PageView {
     /// The box below the pointer, and what the pointer looks like.
     hover: Option<text::BoxAt>,
     cursor: Option<CursorStyle>,
+    /// Boxes that were chosen with Shift.
+    chosen: Option<choose::Chosen>,
     /// Pages of which you know why some text can't be changed.
     explained: HashSet<(PageId, bool)>,
 }
@@ -68,6 +73,8 @@ struct Scene {
     pages: Vec<Drawn>,
     /// The outline of the box below the pointer, and the way to the window.
     hover: Option<(kurbo::Rect, Affine)>,
+    /// The same for each box that's chosen.
+    chosen: Vec<(kurbo::Rect, Affine)>,
     hitbox: Hitbox,
 }
 
@@ -92,6 +99,7 @@ impl PageView {
             boxes: HashMap::new(),
             hover: None,
             cursor: None,
+            chosen: None,
             explained: HashSet::new(),
         }
     }
@@ -272,7 +280,8 @@ impl PageView {
             drawn.collect()
         });
         let hover = self.hover.and_then(|hover| self.outline_of(hover, cx));
-        Scene { pages, hover, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
+        let chosen = self.chosen_boxes(cx).into_iter().filter_map(|b| self.outline_of(b, cx)).collect();
+        Scene { pages, hover, chosen, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 }
 
@@ -315,6 +324,9 @@ fn paint(bounds: Bounds<Pixels>, scene: Scene, window: &mut Window, cx: &mut App
         {
             paint_frame(outline, to_window, 1., look.accent.opacity(0.6), window);
         }
+        for (outline, to_window) in scene.chosen {
+            paint_frame(outline, to_window, 1.5, look.accent, window);
+        }
     });
 }
 
@@ -330,13 +342,18 @@ impl Render for PageView {
         div()
             .relative()
             .size_full()
-            .key_context("Pages")
+            .key_context(PAGES)
             .track_focus(&self.focus)
             .on_scroll(cx.listener(Self::scrolled))
             .on_pinch(cx.listener(Self::pinched))
+            .on_action(cx.listener(Self::split_box))
+            .on_action(cx.listener(Self::join_boxes))
+            .on_action(cx.listener(Self::delete_boxes))
+            .on_action(cx.listener(Self::release_boxes))
             .child(canvas(prepare, paint).size_full())
             .children(self.editor.clone())
-            .child(text::pointer(this))
+            .child(text::pointer(this.clone()))
             .when(self.editor.is_some(), |d| d.child(self.bar.clone()))
+            .context_menu(move |menu, _, cx| this.read(cx).menu(menu, cx))
     }
 }

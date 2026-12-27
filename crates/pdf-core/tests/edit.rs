@@ -694,51 +694,6 @@ fn turned_text() {
     }
 }
 
-/// A form with two filled-in fields, and a note with text as Preview adds it.
-fn form() -> Vec<u8> {
-    let mut fields = vec![];
-    let content = "BT /F1 12 Tf 20 150 Td (Name:) Tj 0 -40 Td (Date:) Tj ET";
-    let builder = PdfBuilder::new().font("F1", "Helvetica").page_with(400.0, 200.0, content, |doc, page| {
-        let look = |doc: &mut lopdf::Document, text: &str| {
-            let resources = dictionary! { "Font" => dictionary! { "Helv" => helvetica() } };
-            let bounds: Vec<Object> = vec![0.into(), 0.into(), 100.into(), 20.into()];
-            let dict = dictionary! {
-                "Type" => "XObject", "Subtype" => "Form", "BBox" => bounds, "Resources" => resources,
-            };
-            let content = format!("/Tx BMC q BT 0 0 1 rg /Helv 12 Tf 2 5 Td ({text}) Tj ET Q EMC");
-            doc.add_object(Stream::new(dict, content.into_bytes()))
-        };
-        let mut notes: Vec<Object> = vec![];
-        for (name, value, y) in [("name", "Jane Doe", 145), ("date", "1 December", 105)] {
-            let area: Vec<Object> = vec![70.into(), y.into(), 170.into(), (y + 20).into()];
-            let look = look(doc, value);
-            let field = doc.add_object(dictionary! {
-                "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "F" => 4, "Rect" => area,
-                "T" => Object::string_literal(name), "V" => Object::string_literal(value),
-                "DA" => Object::string_literal("/Helv 12 Tf 0 0 1 rg"), "AP" => dictionary! { "N" => look },
-            });
-            fields.push(Object::from(field));
-            notes.push(field.into());
-        }
-        let look = look(doc, "Call me");
-        let area: Vec<Object> = vec![200.into(), 40.into(), 400.into(), 80.into()];
-        notes.insert(
-            1,
-            dictionary! {
-                "Type" => "Annot", "Subtype" => "FreeText", "F" => 4, "Rect" => area,
-                "Contents" => Object::string_literal("Call me"), "AP" => dictionary! { "N" => look },
-            }
-            .into(),
-        );
-        page.set("Annots", notes);
-    });
-    let root = builder.root;
-    let (mut doc, _) = builder.finish();
-    let resources = dictionary! { "Font" => dictionary! { "Helv" => helvetica() } };
-    doc.get_dictionary_mut(root).unwrap().set("AcroForm", dictionary! { "Fields" => fields, "DR" => resources });
-    common::bytes(doc)
-}
-
 #[test]
 fn form_fields_and_notes_become_page_text() {
     let o = open(form());
@@ -754,20 +709,8 @@ fn form_fields_and_notes_become_page_text() {
         assert!(visible(&saved, new), "{}", text_of(&saved, 0));
 
         // Its field or note is gone, and the others still are what they were.
-        let doc = &saved.doc;
-        let page = doc.get_dictionary(saved.page_ids[0]).unwrap();
-        let notes = doc.dereference(page.get(b"Annots").unwrap()).unwrap().1.as_array().unwrap();
-        let mut names = vec![];
-        for note in notes {
-            let note = doc.dereference(note).unwrap().1.as_dict().unwrap();
-            let name = note.get(b"T").or(note.get(b"Contents")).unwrap();
-            names.push(String::from_utf8_lossy(name.as_str().unwrap()).into_owned());
-        }
-        assert_eq!(names, left, "{new}");
-        let root = doc.catalog().unwrap();
-        let form = doc.dereference(root.get(b"AcroForm").unwrap()).unwrap().1.as_dict().unwrap();
-        let fields = form.get(b"Fields").unwrap().as_array().unwrap().len();
-        assert_eq!(fields, left.iter().filter(|l| **l != "Call me").count(), "{new}");
+        let fields = left.iter().filter(|l| **l != "Call me").count();
+        assert_eq!(fields_and_notes(&saved), (left.map(str::to_owned).to_vec(), fields), "{new}");
     }
 }
 
