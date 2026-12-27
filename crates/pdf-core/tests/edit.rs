@@ -76,6 +76,23 @@ fn clipped_text_is_not_cut() {
     }
 }
 
+#[test]
+fn every_line_has_its_own_clip() {
+    let lines = ["Please arrive at the airport at", "least two hours before your", "flight leaves."];
+    let line = |(i, text): (usize, &&str)| {
+        let y = 150 - 14 * i as i32;
+        format!("q 48 {} 180 14 re W n BT /F1 12 Tf 50 {y} Td ({text}) Tj ET Q\n", y - 4)
+    };
+    let o = page(&lines.iter().enumerate().map(line).collect::<String>());
+    let before = o.boxed("Please");
+    assert_eq!(before.from.as_ref().unwrap().lines.len(), 3);
+    for (old, new) in [("arrive", "be there"), ("two", "three or four"), ("flight", "aeroplane"), ("Please", "")] {
+        let mut b = before.clone();
+        change(&o.f, &mut b, old, new);
+        check(&o, &before, &b).unwrap_or_else(|e| panic!("{new}: {e}"));
+    }
+}
+
 /// Two pages that share a header, which is a drawing of its own.
 fn shared_header() -> Vec<u8> {
     let mut header = None;

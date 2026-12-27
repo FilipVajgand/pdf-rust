@@ -129,8 +129,11 @@ impl Changes<'_> {
         let page = self.t.area;
         let new = || new.iter().map(|r| r.intersect(page)).filter(|r| r.area() > 0.0);
         let overlaps = |a: &Rect, b: &Rect| a.intersect(*b).area() > 0.0;
-        let was = old.iter().map(|o| o.1).reduce(|a, b| a.union(b)).unwrap_or_default();
-        let is_inside = self.t.shows[show].state.clip.is_none_or(|clip| {
+        let clip = |show: usize| self.t.shows[show].state.clip;
+        // The letters that were there could be seen. Those in another clip say nothing about this one.
+        let was = old.iter().filter(|o| clip(o.0) == clip(show)).map(|o| o.1);
+        let was = was.reduce(|a, b| a.union(b)).unwrap_or_default();
+        let is_inside = clip(show).is_none_or(|clip| {
             let room = if clip.exact { clip.bounds.union(was) } else { was };
             let room = room.inflate(0.01, 0.01);
             new().all(|r| room.contains(r.origin()) && room.contains(Point::new(r.x1, r.y1)))
