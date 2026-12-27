@@ -25,6 +25,10 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomToFit,
+        Bold,
+        Italic,
+        Larger,
+        Smaller,
         Minimize,
         Hide,
         HideOthers,
@@ -32,6 +36,8 @@ actions!(
     ]
 );
 
+/// Shortcuts with this context leave it to text fields to do something else with the same keys.
+const WINDOW: &str = "Workspace";
 /// Shortcuts with this context only work after a click in the page list.
 pub const PAGE_LIST: &str = "PageList";
 
@@ -42,9 +48,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-z", Undo, None),
-        KeyBinding::new("cmd-shift-z", Redo, None),
-        KeyBinding::new("cmd-a", SelectAll, None),
+        KeyBinding::new("cmd-z", Undo, Some(WINDOW)),
+        KeyBinding::new("cmd-shift-z", Redo, Some(WINDOW)),
+        KeyBinding::new("cmd-a", SelectAll, Some(WINDOW)),
         KeyBinding::new("cmd-l", RotateLeft, None),
         KeyBinding::new("cmd-r", RotateRight, None),
         KeyBinding::new("backspace", DeletePages, Some(PAGE_LIST)),
@@ -57,6 +63,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomToFit, None),
+        KeyBinding::new("cmd-b", Bold, None),
+        KeyBinding::new("cmd-i", Italic, None),
+        KeyBinding::new("cmd-shift-.", Larger, None),
+        KeyBinding::new("cmd-shift-,", Smaller, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
@@ -96,6 +106,13 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Rotate Left", RotateLeft),
             MenuItem::action("Rotate Right", RotateRight),
             MenuItem::action("Delete Pages", DeletePages),
+        ]),
+        Menu::new("Format").items([
+            MenuItem::action("Bold", Bold),
+            MenuItem::action("Italic", Italic),
+            line(),
+            MenuItem::action("Larger", Larger),
+            MenuItem::action("Smaller", Smaller),
         ]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),

@@ -1,6 +1,6 @@
 //! The text boxes of a page, the way they are now.
 
-use crate::{Edit, Layout, Page, PageFonts, TextBox, layout};
+use crate::{Edit, Layout, Page, PageFonts, TextBox, blocks::is_blank, layout};
 use hayro::vello_cpu::kurbo::{Affine, Point, Rect};
 use std::{collections::HashSet, sync::Arc};
 
@@ -28,24 +28,61 @@ impl PageBox {
     }
 }
 
+fn letters(b: &TextBox) -> &[usize] {
+    b.from.as_ref().map_or(&[], |from| &from.letters)
+}
+
 impl Page {
+    /// The boxes as they are in the file.
+    fn originals(&self) -> &[PageBox] {
+        self.source.boxes[self.index].get_or_init(|| {
+            let fonts = PageFonts::new(&self.source, self.index);
+            let t = fonts.text();
+            t.blocks().iter().map(|block| PageBox::new(None, TextBox::from_block(t, block), &fonts)).collect()
+        })
+    }
+
+    /// What a box was in the file.
+    pub fn original_box(&self, b: &TextBox) -> Option<Arc<TextBox>> {
+        let mut originals = self.originals().iter().filter(|_| b.from.is_some());
+        originals.find(|original| letters(&original.text) == letters(b)).map(|original| original.text.clone())
+    }
+
     /// All text boxes with something in them. The changed ones come last, because they're on top.
     pub fn boxes(&self) -> Vec<PageBox> {
         let fonts = PageFonts::new(&self.source, self.index);
-        let originals = self.source.boxes[self.index].get_or_init(|| {
-            let t = fonts.text();
-            t.blocks().iter().map(|block| PageBox::new(None, TextBox::from_block(t, block), &fonts)).collect()
-        });
+
         let edits = self.edits().iter().map(|edit| match &**edit {
             Edit::Text(b) => b,
         });
-        let letters = |b: &TextBox| b.from.iter().flat_map(|from| from.letters.clone()).collect::<Vec<_>>();
-        let changed: HashSet<usize> = edits.clone().flat_map(letters).collect();
+        let changed: HashSet<usize> = edits.clone().flat_map(letters).copied().collect();
         let is_same = |b: &&PageBox| letters(&b.text).iter().all(|id| !changed.contains(id));
         let has_text = |b: &TextBox| b.chars.iter().any(|c| !c.text.trim().is_empty());
         let edits = edits.enumerate().filter(|(_, b)| has_text(b));
         let edits = edits.map(|(slot, b)| PageBox::new(Some(slot), b.clone(), &fonts));
-        originals.iter().filter(is_same).cloned().chain(edits).collect()
+        self.originals().iter().filter(is_same).cloned().chain(edits).collect()
+    }
+
+    /// Whether there's something to see on this page but no letters, as on a scan. Invisible text that was
+    /// recognised on one doesn't count.
+    pub fn is_picture(&self) -> bool {
+        let t = self.source.page_text(self.index);
+        !t.painted.is_empty() && t.letters.iter().all(|l| !l.visible || is_blank(l))
+    }
+
+    /// Whether the letter at a position is one that can't be changed.
+    pub fn has_fixed_text_at(&self, at: Point) -> bool {
+        let t = self.source.page_text(self.index);
+        let is_hit = |&id: &usize| {
+            let l = &t.letters[id];
+            l.visible && !l.editable && !is_blank(l) && l.area().contains(l.matrix.inverse() * at)
+        };
+        let was_changed = |id: usize| {
+            self.edits().iter().any(|edit| match &**edit {
+                Edit::Text(b) => letters(b).contains(&id),
+            })
+        };
+        (0..t.letters.len()).filter(is_hit).any(|id| !was_changed(id))
     }
 
     /// Whether letters of a box that are new, or somewhere else now, are over other text or off the page.

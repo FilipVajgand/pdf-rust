@@ -1,7 +1,7 @@
 //! One window: tools on top, the page list on the left, the pages in the middle.
 
 use crate::{
-    PageView, Project, Sidebar,
+    Notice, PageView, Project, Sidebar,
     actions::*,
     dialogs::{self, ask, file_name, tell},
     look::{Look, TOOLBAR},
@@ -49,9 +49,12 @@ impl Workspace {
     pub fn open(files: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let workspace = cx.new(|cx| {
             let project = cx.new(|_| Project::default());
-            let view = cx.new(|cx| PageView::new(project.clone(), cx));
+            let view = cx.new(|cx| PageView::new(project.clone(), window, cx));
+            cx.subscribe_in(&view, window, |_, view, notice: &Notice, window, cx| say(notice, view, window, cx))
+                .detach();
             let this = cx.weak_entity();
             let sidebar = cx.new(|cx| Sidebar::new(project.clone(), this, cx));
+
             cx.observe_in(&project, window, |_, project, window, cx| {
                 let document = project.read(cx);
                 window.set_window_title(&document.name());
@@ -424,6 +427,21 @@ pub fn quit(cx: &mut App) {
 
 fn which_files(button: &'static str) -> PathPromptOptions {
     PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(button.into()) }
+}
+
+/// Tells you something about the text you're editing, below the pages.
+fn say(notice: &Notice, view: &Entity<PageView>, window: &mut Window, cx: &mut App) {
+    let note = Notification::info(notice.text.clone()).placement(Anchor::BottomRight);
+    let Some((page, at)) = notice.add_text_at else { return window.push_notification(note, cx) };
+    let view = view.downgrade();
+    let add = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
+        let view = view.clone();
+        Button::new("add-text").small().label("Add text").on_click(cx.listener(move |note, _, window, cx| {
+            note.dismiss(window, cx);
+            let _ = view.update(cx, |view, cx| view.add_text(page, at, window, cx));
+        }))
+    };
+    window.push_notification(note.action(add).autohide(true), cx);
 }
 
 // Notices about files

@@ -17,7 +17,7 @@ const LINE_GAP: f64 = 1.2;
 /// Stands for a letter that nobody can read, but that moves along with the others.
 pub const UNREADABLE: &str = "\u{FFFD}";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontUse {
     /// One of the PDF's own, by its place in `PageText::fonts`.
     Pdf(usize),
@@ -467,6 +467,15 @@ impl Style {
                 .collect(),
             marks: vec![],
         }
+    }
+
+    /// Makes the letters larger or smaller, and everything that goes with their size.
+    pub fn set_size(&mut self, size: f64) {
+        let times = size / self.size;
+        self.size = size;
+        self.rise *= times;
+        self.spacing *= times;
+        self.copies.iter_mut().for_each(|copy| *copy *= times);
     }
 
     /// Everything but the colour is the same.

@@ -69,6 +69,20 @@ fn date_is_its_own_box() {
 }
 
 #[test]
+fn a_letter_drawn_later_belongs_to_the_gap_it_fills() {
+    // That's how text looks after someone changed one digit.
+    let year = |new: &str, from: f64| {
+        let start = 72.0 + width("In 2");
+        [at(72.0, 700.0, "In 2"), at(start + width("0"), 700.0, "26 there"), at(start + from, 700.0, new)].concat()
+    };
+    assert_eq!(boxes(&page(&year("1", 0.0))), ["In 2126 there"]);
+    // Something else on top of the text is still something else.
+    assert_eq!(boxes(&page(&year("1", 3.0))), ["In 2 26 there", "1"]);
+    let spaces = at(72.0, 700.0, "Total:          EUR") + &at(110.0, 700.0, "12.00");
+    assert_eq!(boxes(&page(&spaces)), ["Total:", "12.00", "EUR"]);
+}
+
+#[test]
 fn missing_spaces_are_read_from_the_gaps() {
     let t = page("BT /F1 10 Tf 72 700 Td [(V) 80 (at) -20 (er) -280 (of) -400 (two)] TJ ET");
     assert_eq!(boxes(&t), ["Vater of two"]);

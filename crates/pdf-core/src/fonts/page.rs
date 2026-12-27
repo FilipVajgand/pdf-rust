@@ -12,7 +12,7 @@ use crate::{
     letters::codes,
     textbox::{FontUse, Style, TextBox, UNREADABLE, clean, is_wide},
 };
-use std::{fmt, ops::Range, sync::Arc};
+use std::{collections::HashMap, fmt, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The fonts that text on a page can be written with: those of the page, and those on this Mac.
@@ -255,16 +255,16 @@ impl PageFonts {
     ) -> Vec<Swap> {
         let font = |b: &TextBox, i: usize| b.styles[b.chars[i].style].font;
         let was = |b: &TextBox, i: usize| b.chars[i].was.map(|was| b.styles[was.style].font);
-        let mut known: Vec<((FontUse, Option<FontUse>), Option<FontUse>)> = vec![];
+        let mut known: HashMap<(FontUse, Option<FontUse>), Option<FontUse>> = HashMap::new();
         for i in range.clone() {
-            let key = (font(b, i), was(b, i));
-            if known.iter().all(|k| k.0 != key) {
-                let mine = range.clone().filter(|&i| font(b, i) == key.0).map(|i| b.chars[i].text.as_str());
+            let (now, was) = (font(b, i), was(b, i));
+            known.entry((now, was)).or_insert_with(|| {
+                let mine = range.clone().filter(|&i| font(b, i) == now).map(|i| b.chars[i].text.as_str());
                 let mut needed: Vec<&str> = mine.filter(|t| !is_gap(t) && *t != UNREADABLE).collect();
                 needed.sort_unstable();
                 needed.dedup();
-                known.push((key, choose(b, key.0, key.1, &needed)));
-            }
+                choose(b, now, was, &needed)
+            });
         }
         if b.chars.is_empty() {
             let now = b.styles[b.style].font;
@@ -272,8 +272,7 @@ impl PageFonts {
                 b.restyle(0..0, |s| s.font = new);
             }
         }
-        let new = |b: &TextBox, i: usize| known.iter().find(|k| k.0 == (font(b, i), was(b, i))).and_then(|k| k.1);
-        let fonts: Vec<Option<FontUse>> = range.clone().map(|i| new(b, i)).collect();
+        let fonts: Vec<Option<FontUse>> = range.clone().map(|i| known[&(font(b, i), was(b, i))]).collect();
         let mut start = range.start;
         for same in fonts.chunk_by(|a, b| a == b) {
             if let Some(font) = same[0] {

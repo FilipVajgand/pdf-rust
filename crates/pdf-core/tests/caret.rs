@@ -2,7 +2,11 @@
 
 mod common;
 
-use common::editing::{Open, change, open, page, sample};
+use common::{
+    PdfBuilder, bytes,
+    editing::{Open, change, open, page, sample},
+    to_unicode,
+};
 use pdf_core::{
     Align, Caret, Edit, Layout, TextBox,
     kurbo::{Affine, Point},
@@ -249,4 +253,42 @@ fn a_box_past_the_edge_is_in_the_way() {
     // What was cut off before doesn't matter while it stays like that.
     let o = page(&at(480.0, 100.0, "Cut off here"));
     assert!(!in_the_way(&o, "Cut", |_| {}));
+}
+
+// Text that can't be changed
+
+#[test]
+fn a_scan_is_a_picture() {
+    let is_picture = |content: &str| page(content).d.pages[0].is_picture();
+    let picture = "q 300 0 0 100 50 50 cm 0.8 g 0 0 1 1 re f Q ";
+    assert!(is_picture(picture));
+    // Text that was recognised on a scan is there, but nobody sees it.
+    let hidden = "BT /F1 12 Tf 3 Tr 60 100 Td (Hidden words) Tj ET ";
+    assert!(is_picture(&[picture, hidden].concat()));
+    assert!(!is_picture(&[picture, "BT /F1 12 Tf 60 100 Td (Words) Tj ET"].concat()));
+    assert!(!is_picture("") && !is_picture(hidden));
+}
+
+#[test]
+fn some_text_stays_as_it_is() {
+    // Hebrew is read from right to left.
+    let hebrew: Vec<(String, String)> =
+        (0..5).map(|i| (format!("{:02X}", 0x41 + i), char::from_u32(0x05D0 + i).unwrap().to_string())).collect();
+    let content = "BT /F1 12 Tf 50 150 Td (Words) Tj ET BT /F2 12 Tf 50 100 Td (ABCDE) Tj ET";
+    let b = PdfBuilder::new().font("F1", "Helvetica").font("F2", "Helvetica").page(500.0, 200.0, content);
+    let (mut doc, pages) = b.finish();
+    let readings: Vec<(&str, &str)> = hebrew.iter().map(|(code, text)| (code.as_str(), text.as_str())).collect();
+    let table = to_unicode(&mut doc, &readings);
+    let resources = doc.get_dictionary(pages[0]).unwrap().get(b"Resources").unwrap().as_dict().unwrap();
+    let font = resources.get(b"Font").unwrap().as_dict().unwrap().get(b"F2").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(font).unwrap().set("ToUnicode", table);
+    let o = open(bytes(doc));
+    let is_fixed = |d: &pdf_core::Document, y: f64| d.pages[0].has_fixed_text_at(Point::new(60.0, y));
+    assert!(is_fixed(&o.d, 103.0));
+    assert!(!is_fixed(&o.d, 153.0), "this can be changed");
+    assert!(!is_fixed(&o.d, 50.0), "there's nothing");
+    // What was deleted isn't there any more.
+    let mut b = o.boxed("Words");
+    b.chars.clear();
+    assert!(!is_fixed(&o.put(&b), 153.0));
 }

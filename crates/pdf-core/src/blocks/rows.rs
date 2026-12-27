@@ -71,6 +71,23 @@ impl Segment {
         Some(Self { spots, y, left, right, size })
     }
 
+    /// How far apart two pieces of text at the same height are, or how much they overlap if it's less than 0.
+    /// One can be in a gap of the other, for example after someone changed a letter there.
+    fn distance(&self, other: &Self) -> f64 {
+        let beside = (other.left - self.right).max(self.left - other.right);
+        if beside >= 0.0 {
+            return beside;
+        }
+        let (few, many) = if self.spots.len() < other.spots.len() { (self, other) } else { (other, self) };
+        let overlap = |a: &Spot, b: &Spot| a.right.min(b.right) - a.x.max(b.x);
+        let around = |s: &Spot| {
+            let next = many.spots.partition_point(|m| m.x < s.x);
+            let near = &many.spots[next.saturating_sub(1)..(next + 1).min(many.spots.len())];
+            near.iter().map(|m| overlap(s, m)).fold(f64::MIN, f64::max)
+        };
+        beside.max(-few.spots.iter().map(around).fold(f64::MIN, f64::max))
+    }
+
     pub fn inked(&self) -> impl DoubleEndedIterator<Item = &Spot> {
         self.spots.iter().filter(|s| !s.blank)
     }
@@ -138,8 +155,7 @@ fn rows(page: &PageText, mut runs: Vec<Segment>) -> Vec<Segment> {
         while first < rows.len() && runs[rows[first][0]].y < run.y - 0.15 * largest {
             first += 1;
         }
-        let gap = |other: &Segment| (other.left - run.right).max(run.left - other.right);
-        let apart = |row: &[usize]| row.iter().map(|&o| gap(&runs[o])).fold(f64::MAX, f64::min);
+        let apart = |row: &[usize]| row.iter().map(|&o| run.distance(&runs[o])).fold(f64::MAX, f64::min);
         let fits = |row: &[usize]| {
             let other = &runs[row[0]];
             let level = (other.y - run.y).abs() < 0.15 * other.size.max(run.size);

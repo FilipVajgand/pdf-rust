@@ -2,8 +2,9 @@
 
 use crate::raster::Rasters;
 use gpui::*;
-use pdf_core::{Checkpoint, Document, History, Page, PageId, Source};
+use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, Source, Swap};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -13,6 +14,8 @@ pub enum ProjectEvent {
     ShowPage(PageId),
     /// Scrolling brought this page to the middle of the window.
     PageInView(PageId),
+    /// Undo or redo changed something on this page, which looked like this before.
+    ShowChange(Arc<Page>),
 }
 
 impl EventEmitter<ProjectEvent> for Project {}
@@ -25,6 +28,10 @@ pub struct Project {
     anchor: Option<PageId>,
     /// The file that Save writes to. It's unknown until the first save.
     path: Option<PathBuf>,
+    /// The number of the last step that was asked for.
+    last_step: u64,
+    /// Fonts that took the place of others, once you know about it.
+    swaps: HashSet<(String, String)>,
     pub rasters: Rasters,
 }
 
@@ -73,6 +80,10 @@ impl Project {
 
     pub fn selected(&self) -> &[PageId] {
         &self.selected
+    }
+
+    pub fn page(&self, page: PageId) -> Option<&Arc<Page>> {
+        self.document().pages.iter().find(|p| p.id == page)
     }
 
     fn position(&self, page: PageId) -> Option<usize> {
@@ -167,6 +178,34 @@ impl Project {
         }
     }
 
+    // Changing what's on a page
+
+    /// A number for changes that are undone together.
+    pub fn new_step(&mut self) -> u64 {
+        self.last_step += 1;
+        self.last_step
+    }
+
+    /// Changes something on a page, see [`Document::set_edit`].
+    pub fn set_edit(
+        &mut self,
+        page: PageId,
+        slot: Option<usize>,
+        edit: Option<Edit>,
+        step: u64,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let mut place = 0;
+        self.history.change(Some(step), |d| place = d.set_edit(page, slot, edit));
+        cx.notify();
+        place
+    }
+
+    /// Whether you haven't heard of this yet. You'll only be told once that one font stands in for another.
+    pub fn is_news(&mut self, swap: &Swap) -> bool {
+        swap.to.as_ref().is_none_or(|to| self.swaps.insert((swap.from.clone(), to.clone())))
+    }
+
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.travel(History::undo, cx);
     }
@@ -183,6 +222,17 @@ impl Project {
         }
         let pages = &self.document().pages;
         let is_same = |page: &Arc<Page>| before.pages.iter().any(|p| Arc::ptr_eq(p, page));
+        // Only something on one page is different, so the pages stay where they are.
+        let twins = pages.iter().zip(&before.pages).filter(|(a, b)| !Arc::ptr_eq(a, b));
+        if let [(now, was)] = twins.collect::<Vec<_>>()[..]
+            && pages.len() == before.pages.len()
+            && (now.id, now.turns) == (was.id, was.turns)
+        {
+            let (page, was) = (now.id, was.clone());
+            self.select(vec![page], cx);
+            cx.emit(ProjectEvent::ShowChange(was));
+            return;
+        }
         let mut selected: Vec<_> = pages.iter().filter(|p| !is_same(p)).map(|p| p.id).collect();
         if selected.is_empty() {
             selected = self.selected.iter().copied().filter(|p| self.position(*p).is_some()).collect();

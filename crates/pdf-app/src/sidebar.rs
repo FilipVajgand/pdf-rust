@@ -57,8 +57,9 @@ struct DragPicture {
 impl Sidebar {
     pub fn new(project: Entity<Project>, workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&project, |s, _, event, cx| match *event {
-            ProjectEvent::ShowPage(page) | ProjectEvent::PageInView(page) => s.reveal(page, cx),
+        cx.subscribe(&project, |s, _, event, cx| match event {
+            ProjectEvent::ShowPage(page) | ProjectEvent::PageInView(page) => s.reveal(*page, cx),
+            ProjectEvent::ShowChange(page) => s.reveal(page.id, cx),
         })
         .detach();
         Self {
@@ -76,6 +77,12 @@ impl Sidebar {
     /// Where a page's thumbnail and number are in the window.
     pub fn thumbnail_bounds(&self, page: PageId) -> Option<Bounds<Pixels>> {
         self.cells.get(&page).copied()
+    }
+
+    /// Makes shortcuts mean pages. Text isn't edited any more, because Backspace does something else there.
+    fn take_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, |w, cx| w.view.update(cx, |view, cx| view.finish(window, cx)));
+        window.focus(&self.focus, cx);
     }
 
     /// Scrolls to a page if it isn't fully in sight.
@@ -238,7 +245,7 @@ impl Sidebar {
             .children(line)
             .child(measure.absolute().size_full())
             .on_click(cx.listener(move |s, event: &ClickEvent, window, cx| {
-                window.focus(&s.focus, cx);
+                s.take_keyboard(window, cx);
                 s.project.update(cx, |p, cx| p.click(id, event.modifiers(), cx));
             }))
             .on_drag(DraggedPages(dragged), move |dragged, pointer, window, cx| {
@@ -296,7 +303,7 @@ impl Sidebar {
         }))
         .on_drop(cx.listener(|s, pages: &DraggedPages, window, cx| {
             let at = s.place(window.mouse_position(), cx).at;
-            window.focus(&s.focus, cx);
+            s.take_keyboard(window, cx);
             s.project.update(cx, |p, cx| p.move_to(&pages.0, at, cx));
         }))
     }
@@ -355,6 +362,7 @@ impl Render for Sidebar {
         div()
             .key_context(PAGE_LIST)
             .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|s, _, window, cx| s.take_keyboard(window, cx)))
             .on_action(cx.listener(|s, _: &PreviousPage, _, cx| s.step(|_, _, (first, _)| first.saturating_sub(1), cx)))
             .on_action(cx.listener(|s, _: &NextPage, _, cx| s.step(|_, _, (_, last)| last + 1, cx)))
             .on_action(

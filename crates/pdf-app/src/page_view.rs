@@ -1,9 +1,24 @@
 //! The pages in the middle of the window, one below the other.
 
-use crate::{Project, look::Look, project::ProjectEvent, raster::Picture};
-use gpui::*;
-use pdf_core::{Page, PageId, kurbo};
-use std::sync::Arc;
+mod text;
+
+use crate::{
+    Project, TextEditor,
+    format_bar::FormatBar,
+    look::Look,
+    project::ProjectEvent,
+    raster::Picture,
+    shapes::{paint_frame, to_gpui, to_kurbo},
+};
+use gpui::{prelude::FluentBuilder, *};
+use pdf_core::{
+    Page, PageId,
+    kurbo::{self, Affine},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// Space around the pages.
 const MARGIN: f32 = 28.;
@@ -24,6 +39,15 @@ pub struct PageView {
     bounds: Bounds<Pixels>,
     /// Pixels per screen point.
     density: f32,
+    /// The text box that's being edited, and the bar that changes how it looks.
+    editor: Option<Entity<TextEditor>>,
+    bar: Entity<FormatBar>,
+    boxes: HashMap<PageId, text::Boxes>,
+    /// The box below the pointer, and what the pointer looks like.
+    hover: Option<text::BoxAt>,
+    cursor: Option<CursorStyle>,
+    /// Pages of which you know why some text can't be changed.
+    explained: HashSet<(PageId, bool)>,
 }
 
 /// A page and where it is in the window.
@@ -39,13 +63,21 @@ struct Drawn {
     zoom: f32,
 }
 
+/// Everything on screen but the text that's being edited.
+struct Scene {
+    pages: Vec<Drawn>,
+    /// The outline of the box below the pointer, and the way to the window.
+    hover: Option<(kurbo::Rect, Affine)>,
+    hitbox: Hitbox,
+}
+
 impl PageView {
-    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&project, |view, _, event, cx| {
-            if let ProjectEvent::ShowPage(page) = event {
-                view.show_page(*page, cx);
-            }
+        cx.subscribe(&project, |view, _, event, cx| match event {
+            ProjectEvent::ShowPage(page) => view.show_page(*page, cx),
+            ProjectEvent::ShowChange(was) => view.show_change(was, cx),
+            ProjectEvent::PageInView(_) => {}
         })
         .detach();
         Self {
@@ -55,6 +87,12 @@ impl PageView {
             scroll: Point::default(),
             bounds: Bounds::default(),
             density: 2.,
+            editor: None,
+            bar: cx.new(|cx| FormatBar::new(window, cx)),
+            boxes: HashMap::new(),
+            hover: None,
+            cursor: None,
+            explained: HashSet::new(),
         }
     }
 
@@ -105,6 +143,10 @@ impl PageView {
         self.spots(cx).into_iter().find(|s| s.page.id == page)
     }
 
+    fn spot_at(&self, at: Point<Pixels>, cx: &App) -> Option<Spot> {
+        self.spots(cx).into_iter().find(|s| s.area.contains(&at))
+    }
+
     /// Where a page is in the window. It may be scrolled out of sight.
     pub fn page_bounds(&self, page: PageId, cx: &App) -> Option<Bounds<Pixels>> {
         self.spot(page, cx).map(|s| s.area)
@@ -112,24 +154,13 @@ impl PageView {
 
     /// The page at a position in the window, and that position in the PDF's own coordinates.
     pub fn page_at(&self, at: Point<Pixels>, cx: &App) -> Option<(PageId, kurbo::Point)> {
-        let spot = self.spots(cx).into_iter().find(|s| s.area.contains(&at))?;
-        let (from, zoom) = (at - spot.area.origin, self.zoom(cx) as f64);
-        let on_page = kurbo::Point::new(f32::from(from.x) as f64 / zoom, f32::from(from.y) as f64 / zoom);
-        Some((spot.page.id, spot.page.to_view().inverse() * on_page))
+        let spot = self.spot_at(at, cx)?;
+        Some((spot.page.id, self.to_window(&spot, cx).inverse() * to_kurbo(at)))
     }
 
     /// Where a position on a page is in the window.
     pub fn position_of(&self, page: PageId, at: kurbo::Point, cx: &App) -> Option<Point<Pixels>> {
-        let (spot, zoom) = (self.spot(page, cx)?, self.zoom(cx));
-        let on_page = spot.page.to_view() * at;
-        Some(spot.area.origin + point(px(on_page.x as f32 * zoom), px(on_page.y as f32 * zoom)))
-    }
-
-    fn keep_in_reach(&mut self, cx: &App) {
-        let all = self.layout(cx).1;
-        let limit = |view: Pixels, content: Pixels| (content - view).max(px(0.));
-        self.scroll.x = self.scroll.x.clamp(px(0.), limit(self.bounds.size.width, all.width));
-        self.scroll.y = self.scroll.y.clamp(px(0.), limit(self.bounds.size.height, all.height));
+        Some(to_gpui(self.to_window(&self.spot(page, cx)?, cx) * at))
     }
 
     /// Zooms so that whatever is at `around` stays there.
@@ -209,15 +240,18 @@ impl PageView {
     }
 
     /// Works out what to paint, and asks for the pictures that are missing.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Vec<Drawn> {
+    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Scene {
         self.bounds = bounds;
         self.density = window.scale_factor();
         self.keep_in_reach(cx);
+        self.follow_caret(cx);
         let zoom = self.zoom(cx);
         // Also draw half a screen above and below, so that scrolling shows finished pages.
         let ahead = bounds.dilate_y(bounds.size.height / 2.);
         let near: Vec<Spot> = self.spots(cx).into_iter().filter(|s| s.area.intersects(&ahead)).collect();
-        self.project.update(cx, |project, cx| {
+        self.find_boxes(&near, cx);
+        (self.hover, self.cursor) = self.look_under(window.mouse_position(), cx);
+        let pages = self.project.update(cx, |project, cx| {
             project.rasters.keep_only(&near.iter().map(|s| s.page.id).collect::<Vec<_>>());
             let drawn = near.iter().map(|spot| {
                 let on_page = |part: Bounds<Pixels>| {
@@ -236,7 +270,9 @@ impl PageView {
                 Drawn { area: spot.area, picture, zoom }
             });
             drawn.collect()
-        })
+        });
+        let hover = self.hover.and_then(|hover| self.outline_of(hover, cx));
+        Scene { pages, hover, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 }
 
@@ -251,10 +287,11 @@ impl DilateY for Bounds<Pixels> {
     }
 }
 
-fn paint(bounds: Bounds<Pixels>, pages: Vec<Drawn>, window: &mut Window, cx: &mut App) {
+fn paint(bounds: Bounds<Pixels>, scene: Scene, window: &mut Window, cx: &mut App) {
+    let look = Look::of(cx);
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        window.paint_quad(fill(bounds, Look::of(cx).desk));
-        for page in pages {
+        window.paint_quad(fill(bounds, look.desk));
+        for page in scene.pages {
             let shadow = BoxShadow {
                 color: hsla(0., 0., 0., 0.22),
                 offset: point(px(0.), px(1.)),
@@ -273,21 +310,33 @@ fn paint(bounds: Bounds<Pixels>, pages: Vec<Drawn>, window: &mut Window, cx: &mu
                 let _ = line.paint(at, px(20.), TextAlign::Left, None, window, cx);
             }
         }
+        if let Some((outline, to_window)) = scene.hover
+            && scene.hitbox.is_hovered(window)
+        {
+            paint_frame(outline, to_window, 1., look.accent.opacity(0.6), window);
+        }
     });
 }
 
 impl Render for PageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        let prepare = {
+            let this = this.clone();
+            move |bounds, window: &mut Window, cx: &mut App| {
+                this.update(cx, |view, cx| view.prepare(bounds, window, cx))
+            }
+        };
         div()
+            .relative()
             .size_full()
             .key_context("Pages")
             .track_focus(&self.focus)
             .on_scroll(cx.listener(Self::scrolled))
             .on_pinch(cx.listener(Self::pinched))
-            .child(
-                canvas(move |bounds, window, cx| this.update(cx, |view, cx| view.prepare(bounds, window, cx)), paint)
-                    .size_full(),
-            )
+            .child(canvas(prepare, paint).size_full())
+            .children(self.editor.clone())
+            .child(text::pointer(this))
+            .when(self.editor.is_some(), |d| d.child(self.bar.clone()))
     }
 }

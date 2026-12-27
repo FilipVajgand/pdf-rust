@@ -5,8 +5,8 @@
 pub mod pdf;
 
 use gpui::*;
-use pdf_app::{PageView, Project, Workspace};
-use pdf_core::PageId;
+use pdf_app::{Notice, PageView, Project, TextEditor, Workspace};
+use pdf_core::{PageId, PageText, Source, TextBox, kurbo};
 use std::{path::PathBuf, sync::Arc};
 
 pub struct Screen {
@@ -41,6 +41,12 @@ struct Asked(Option<Entity<Question>>);
 
 impl Global for Asked {}
 
+/// What the app told you while you were editing.
+#[derive(Default)]
+struct Told(Vec<String>);
+
+impl Global for Told {}
+
 /// Writes a file into this test's own folder.
 pub fn file(name: &str, bytes: &[u8]) -> PathBuf {
     let test = std::thread::current().name().unwrap_or("test").replace("::", "-");
@@ -52,12 +58,17 @@ pub fn file(name: &str, bytes: &[u8]) -> PathBuf {
 
 impl Screen {
     pub fn new(files: &[PathBuf]) -> Self {
+        Self::sized(files, size(px(1100.), px(760.)))
+    }
+
+    pub fn sized(files: &[PathBuf], window: Size<Pixels>) -> Self {
         let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let renderer = gpui_platform::current_headless_renderer;
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(pdf_app::Assets), renderer);
         cx.update(pdf_app::init);
         cx.update(|cx| {
             cx.set_global(Asked::default());
+            cx.set_global(Told::default());
             cx.set_prompt_builder(|_, message, detail, answers, handle, window, cx| {
                 let text = [message, detail.unwrap_or_default()].join("\n").trim().to_owned();
                 let answers = answers.iter().map(|a| a.label().to_string()).collect();
@@ -68,13 +79,19 @@ impl Screen {
         });
         let (files, mut workspace) = (files.to_vec(), None);
         let window = cx
-            .open_window(size(px(1100.), px(760.)), |window, cx| {
+            .open_window(window, |window, cx| {
                 let view = Workspace::open(files, window, cx);
                 workspace = Some(view.clone());
                 pdf_app::root(view, window, cx)
             })
             .unwrap();
-        let mut screen = Self { cx, window: window.into(), workspace: workspace.unwrap() };
+        let workspace = workspace.unwrap();
+        cx.update(|cx| {
+            let view = workspace.read(cx).view.clone();
+            cx.subscribe(&view, |_, notice: &Notice, cx| cx.global_mut::<Told>().0.push(notice.text.to_string()))
+                .detach();
+        });
+        let mut screen = Self { cx, window: window.into(), workspace };
         screen.settle();
         screen
     }
@@ -241,6 +258,126 @@ impl Screen {
         self.cx
             .update(|cx| workspace.read(cx).sidebar.read(cx).thumbnail_bounds(id))
             .expect("the thumbnail is on screen")
+    }
+
+    // Editing text
+
+    pub fn editor<R>(&mut self, f: impl FnOnce(&mut TextEditor, &mut Window, &mut Context<TextEditor>) -> R) -> R {
+        let workspace = self.workspace.clone();
+        let editor = self.cx.update(|cx| workspace.read(cx).view.read(cx).editor().cloned());
+        let editor = editor.expect("a text box is being edited");
+        self.cx.update_window(self.window, |_, window, cx| editor.update(cx, |e, cx| f(e, window, cx))).unwrap()
+    }
+
+    pub fn workspace_update(&mut self, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+        let workspace = self.workspace.clone();
+        self.cx.update_window(self.window, |_, window, cx| workspace.update(cx, |w, cx| f(w, window, cx))).unwrap();
+        self.settle();
+    }
+
+    /// Does what a menu item does.
+    pub fn act(&mut self, action: impl Action) {
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_action(Box::new(action), cx)).unwrap();
+        self.settle();
+    }
+
+    pub fn is_editing(&mut self) -> bool {
+        self.view(|v, _| v.editor().is_some())
+    }
+
+    /// What's selected in the text.
+    pub fn selected_text(&mut self) -> String {
+        self.editor(|e, _, _| e.text().text_of(e.selected()))
+    }
+
+    /// The text in front of the caret and after it.
+    pub fn around_caret(&mut self) -> (String, String) {
+        self.editor(|e, _, _| {
+            let (b, at) = (e.text(), e.caret().index);
+            (b.text_of(0..at), b.text_of(at..b.chars.len()))
+        })
+    }
+
+    /// Everything the app told you so far.
+    pub fn told(&mut self) -> Vec<String> {
+        self.cx.update(|cx| cx.global::<Told>().0.clone())
+    }
+
+    /// A page as it would be saved right now.
+    pub fn saved(&mut self, index: usize) -> Arc<PageText> {
+        let document = self.project(|p, _| p.document().clone());
+        let bytes = pdf_core::to_bytes(&document).unwrap();
+        Source::from_bytes("saved.pdf", bytes, None).unwrap().page_text(index)
+    }
+
+    /// The text boxes that this would be saved with.
+    pub fn boxes(&mut self, index: usize) -> Vec<TextBox> {
+        let t = self.saved(index);
+        t.blocks().iter().map(|b| TextBox::from_block(&t, b)).collect()
+    }
+
+    /// Their lines.
+    pub fn lines(&mut self, index: usize) -> Vec<String> {
+        let line = |b: &TextBox, n: usize| {
+            let on_line = |c: &&pdf_core::Char| c.was.is_some_and(|w| w.line == n);
+            b.chars.iter().filter(on_line).map(|c| c.text.as_str()).collect::<String>().trim_end().to_owned()
+        };
+        let boxes = self.boxes(index);
+        boxes.iter().flat_map(|b| (0..b.from.as_ref().unwrap().lines.len()).map(move |n| line(b, n))).collect()
+    }
+
+    /// Where some words on a page are in the window.
+    pub fn find(&mut self, index: usize, words: &str) -> Bounds<Pixels> {
+        let (t, id) = (self.saved(index), self.page_id(index));
+        let boxes: Vec<TextBox> = t.blocks().iter().map(|b| TextBox::from_block(&t, b)).collect();
+        let place = |b: &TextBox| {
+            let text: String = b.chars.iter().map(|c| c.text.as_str()).collect();
+            let start = text[..text.find(words)?].chars().count();
+            Some(b.chars[start..start + words.chars().count()].to_vec())
+        };
+        let found = boxes
+            .iter()
+            .find_map(place)
+            .unwrap_or_else(|| panic!("{words:?} isn't in {:?}", boxes.iter().map(TextBox::text).collect::<Vec<_>>()));
+        let letters = found.iter().filter_map(|c| c.was?.letter);
+        let corners: Vec<Point<Pixels>> = self.view(|v, cx| {
+            let corner = |p: kurbo::Point| v.position_of(id, p, cx).expect("the page is laid out");
+            let corners = |l: &pdf_core::Letter| {
+                let a = l.area();
+                [(a.x0, a.y0), (a.x1, a.y0), (a.x1, a.y1), (a.x0, a.y1)].map(|p| l.matrix * kurbo::Point::from(p))
+            };
+            letters.flat_map(|l| corners(&t.letters[l])).map(corner).collect()
+        });
+        let (xs, ys): (Vec<Pixels>, Vec<Pixels>) = corners.iter().map(|p| (p.x, p.y)).unzip();
+        let ends = |v: &[Pixels]| {
+            (*v.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap(), v.iter().fold(v[0], |a, b| a.max(*b)))
+        };
+        let ((left, right), (top, bottom)) = (ends(&xs), ends(&ys));
+        Bounds::from_corners(point(left, top), point(right, bottom))
+    }
+
+    /// Clicks just before the end of some words, which puts the caret behind them.
+    pub fn click_after(&mut self, words: &str) {
+        let at = self.find(0, words);
+        self.click(point(at.right() - px(1.), at.center().y));
+    }
+
+    /// The handle on the right or left side of the box that's being edited.
+    pub fn handle(&mut self, right: bool) -> Point<Pixels> {
+        self.editor(|e, _, _| e.handle(right))
+    }
+
+    pub fn outline(&mut self) -> Bounds<Pixels> {
+        self.editor(|e, _, _| e.box_bounds())
+    }
+
+    pub fn caret(&mut self) -> Bounds<Pixels> {
+        self.editor(|e, _, _| e.caret_bounds())
+    }
+
+    /// The part of the window that shows the pages.
+    pub fn pages(&self) -> Bounds<Pixels> {
+        Bounds::from_corners(point(px(219.), px(52.)), point(px(1100.), px(760.)))
     }
 
     /// Where a page is in the window, which may be partly scrolled out of sight.

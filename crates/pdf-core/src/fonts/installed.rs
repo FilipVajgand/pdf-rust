@@ -125,7 +125,7 @@ impl InstalledFonts {
     }
 
     /// The font of a family that comes closest to a look.
-    pub(super) fn in_family(&self, name: &str, bold: bool, italic: bool) -> Option<FaceId> {
+    pub fn in_family(&self, name: &str, bold: bool, italic: bool) -> Option<FaceId> {
         self.closest(self.family(name), if bold { 700 } else { 400 }, italic)
     }
 

@@ -5,6 +5,8 @@ use gpui_component::Theme;
 
 pub const TOOLBAR: Pixels = px(52.);
 pub const SIDEBAR: Pixels = px(219.);
+/// The bar that changes how text looks.
+pub const BAR: Pixels = px(40.);
 
 pub struct Look {
     /// Behind the pages.
@@ -15,6 +17,8 @@ pub struct Look {
     pub text: Hsla,
     pub faint: Hsla,
     pub accent: Hsla,
+    /// Something is in the way.
+    pub warning: Hsla,
 }
 
 impl Look {
@@ -27,6 +31,7 @@ impl Look {
             text: c(0x1C1E22, 0xECEDEF),
             faint: c(0x6A6F78, 0x989CA5),
             accent: c(0x1668DC, 0x4B8DF8),
+            warning: c(0xD98A00, 0xD98A00),
         }
     }
 }

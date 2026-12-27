@@ -1,0 +1,357 @@
+//! Text boxes on the pages: pointing at them, clicking into them, and keeping the caret in sight.
+
+use super::{PageView, Spot};
+use crate::{
+    TextEditor,
+    editor::{EditorEvent, Notice, ROOM},
+    look::BAR,
+    shapes::{scale_of, text_cursor, to_bounds, to_kurbo},
+};
+use gpui::*;
+use pdf_core::{
+    Color, Edit, FontUse, Page, PageBox, PageFonts, PageId, Style, TextBox, installed,
+    kurbo::{self, Affine, Rect},
+    layout,
+};
+use std::sync::Arc;
+
+/// Between the caret and the edge of the view.
+const NEAR: Pixels = px(24.);
+
+/// The text boxes of a page. They're found in the background.
+pub struct Boxes {
+    page: Arc<Page>,
+    found: Vec<PageBox>,
+    is_ready: bool,
+    _finding: Task<()>,
+}
+
+/// A text box: its page, and its place among that page's boxes.
+pub type BoxAt = (PageId, usize);
+
+impl EventEmitter<Notice> for PageView {}
+
+impl PageView {
+    /// The text box that's being edited.
+    pub fn editor(&self) -> Option<&Entity<TextEditor>> {
+        self.editor.as_ref()
+    }
+
+    /// Starts editing a text box. If it has no slot yet, it gets one with the first change.
+    fn edit(
+        &mut self,
+        page: &Arc<Page>,
+        slot: Option<usize>,
+        text: TextBox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.new(|cx| TextEditor::new(self.project.clone(), page, slot, text, window, cx));
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&editor, window, |view, editor, event, window, cx| match event {
+            EditorEvent::Notice(notice) => cx.emit(notice.clone()),
+            EditorEvent::Close if view.editor.as_ref() == Some(editor) => view.finish(window, cx),
+            EditorEvent::Close => {}
+        })
+        .detach();
+        window.focus(&editor.read(cx).focus.clone(), cx);
+        self.bar.update(cx, |bar, cx| bar.follow(Some(&editor), cx));
+        self.editor = Some(editor);
+        self.place_editor(cx);
+        cx.notify();
+    }
+
+    /// Ends editing. The text stays the way it is now.
+    pub fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.take() else { return };
+        self.bar.update(cx, |bar, cx| bar.follow(None, cx));
+        if editor.read(cx).focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts a new text box on a page. The caret is where `at` is.
+    pub fn add_text(&mut self, page: PageId, at: kurbo::Point, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.project.read(cx).page(page).cloned() else { return };
+        let mac = installed();
+        let Some(font) = mac.in_family("Arial", false, false).or(mac.in_family("Helvetica", false, false)) else {
+            return;
+        };
+        let style = Style {
+            font: FontUse::Installed(font),
+            size: 12.,
+            stretch: 1.,
+            slant: 0.,
+            rise: 0.,
+            spacing: 0.,
+            color: Color::Rgb([0; 3]),
+            copies: vec![],
+            marks: vec![],
+        };
+        // Upright for whoever looks at the page, also when it's turned.
+        let [a, b, c, d, ..] = page.to_view().inverse().as_coeffs();
+        let frame = Affine::translate(at.to_vec2()) * Affine::new([a, b, c, d, 0., 0.]);
+        let mut text = TextBox::new(frame, style, None);
+        let arranged = layout(&text, &PageFonts::new(&page.source, page.index));
+        text.frame *= Affine::translate(-arranged.caret(&text, 0.into()).center().to_vec2());
+        self.finish(window, cx);
+        self.edit(&page, None, text, window, cx);
+    }
+
+    // Where things are
+
+    /// From a page to the window.
+    pub(super) fn to_window(&self, spot: &Spot, cx: &App) -> Affine {
+        let corner = to_kurbo(spot.area.origin).to_vec2();
+        Affine::translate(corner) * Affine::scale(self.zoom(cx) as f64) * spot.page.to_view()
+    }
+
+    /// Tells the editor where its page is.
+    fn place_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else { return };
+        if let Some(spot) = self.spot(editor.read(cx).page, cx) {
+            let to_window = self.to_window(&spot, cx);
+            editor.update(cx, |e, _| e.to_window = to_window);
+        }
+    }
+
+    /// Keeps the pages in the view. Text that's being edited can reach over their edges, and the bar covers
+    /// what's at the top, so there's room to scroll that into sight.
+    pub(super) fn keep_in_reach(&mut self, cx: &mut Context<Self>) {
+        self.place_editor(cx);
+        let (all, view) = (self.layout(cx).1, self.bounds);
+        let area = self.editor.as_ref().map(|e| e.read(cx).box_bounds());
+        let limit = |content: Pixels, room: Pixels, area: Option<(Pixels, Pixels)>, cover: Pixels| {
+            let (least, most) = (px(0.), (content - room).max(px(0.)));
+            area.map_or((least, most), |(from, to)| (least.min(from - cover - NEAR), most.max(to + NEAR - room)))
+        };
+        let from_start = view.origin - self.scroll;
+        let x = area.map(|a| (a.left() - from_start.x, a.right() - from_start.x));
+        let y = area.map(|a| (a.top() - from_start.y, a.bottom() - from_start.y));
+        let (x, y) = (limit(all.width, view.size.width, x, px(0.)), limit(all.height, view.size.height, y, BAR));
+        self.scroll = point(self.scroll.x.clamp(x.0, x.1), self.scroll.y.clamp(y.0, y.1));
+        self.place_editor(cx);
+    }
+
+    /// Scrolls just far enough to bring an area into sight.
+    fn reveal(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let by = |from: Pixels, to: Pixels, low: Pixels, high: Pixels| {
+            if from < low && to > high {
+                px(0.)
+            } else if from < low || to - from > high - low {
+                from - low
+            } else {
+                (to - high).max(px(0.))
+            }
+        };
+        let (view, cover) = (self.bounds, if self.editor.is_some() { BAR } else { px(0.) });
+        self.scroll.x += by(area.left(), area.right(), view.left() + NEAR, view.right() - NEAR);
+        self.scroll.y += by(area.top(), area.bottom(), view.top() + cover + NEAR, view.bottom() - NEAR);
+        self.keep_in_reach(cx);
+    }
+
+    /// Follows the caret when it has moved.
+    pub(super) fn follow_caret(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone()
+            && editor.update(cx, |e, _| std::mem::take(&mut e.reveal))
+        {
+            self.reveal(editor.read(cx).caret_bounds(), cx);
+        }
+    }
+
+    /// Scrolls to what undo or redo changed on a page, unless it's in sight.
+    pub(super) fn show_change(&mut self, was: &Page, cx: &mut Context<Self>) {
+        let Some(spot) = self.spot(was.id, cx) else { return };
+        let is_new = |edit: &&Arc<Edit>, page: &Page| !page.edits().iter().any(|e| Arc::ptr_eq(e, edit));
+        let now = &spot.page;
+        let changed = now.edits().iter().find(|e| is_new(e, was));
+        let changed = changed.or_else(|| was.edits().iter().find(|e| is_new(e, now)));
+        if let Some(Edit::Text(b)) = changed.map(|edit| &**edit) {
+            let arranged = layout(b, &PageFonts::new(&now.source, now.index));
+            let area = to_bounds(arranged.bounds, self.to_window(&spot, cx) * b.frame);
+            self.reveal(area, cx);
+            cx.notify();
+        }
+    }
+
+    // Finding boxes
+
+    /// Finds the boxes of the pages in sight, and forgets the others.
+    pub(super) fn find_boxes(&mut self, near: &[Spot], cx: &mut Context<Self>) {
+        self.boxes.retain(|id, _| near.iter().any(|spot| spot.page.id == *id));
+        for page in near.iter().map(|spot| spot.page.clone()) {
+            let id = page.id;
+            if self.boxes.get(&id).is_some_and(|b| Arc::ptr_eq(&b.page, &page)) {
+                continue;
+            }
+            let finding = cx.background_spawn({
+                let page = page.clone();
+                async move { page.boxes() }
+            });
+            let finding = cx.spawn(async move |this, cx| {
+                let found = finding.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(b) = view.boxes.get_mut(&id) {
+                        (b.found, b.is_ready) = (found, true);
+                        cx.notify();
+                    }
+                });
+            });
+            // Until then, the ones from before.
+            let found = self.boxes.remove(&id).map(|b| b.found).unwrap_or_default();
+            self.boxes.insert(id, Boxes { page, found, is_ready: false, _finding: finding });
+        }
+    }
+
+    /// Finds the boxes of the page at `at` right now, if they aren't known yet.
+    fn find_boxes_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(page) = self.spot_at(at, cx).map(|spot| spot.page) else { return };
+        if !self.boxes.get(&page.id).is_some_and(|b| b.is_ready && Arc::ptr_eq(&b.page, &page)) {
+            let found = page.boxes();
+            self.boxes.insert(page.id, Boxes { page, found, is_ready: true, _finding: Task::ready(()) });
+        }
+    }
+
+    /// The box at a position in the window. The changed ones are on top. Among the others, the smallest counts.
+    fn box_at(&self, at: Point<Pixels>, cx: &App) -> Option<BoxAt> {
+        let spot = self.spot_at(at, cx)?;
+        let to_window = self.to_window(&spot, cx);
+        let is_hit = |b: &PageBox| {
+            let to_window = to_window * b.text.frame;
+            outline(b.bounds, to_window).contains(to_window.inverse() * to_kurbo(at))
+        };
+        let size = |b: &PageBox| b.bounds.area() * b.text.frame.determinant().abs();
+        let boxes = self.boxes.get(&spot.page.id)?.found.iter().enumerate().filter(|(_, b)| is_hit(b));
+        let order = |a: &PageBox, b: &PageBox| b.slot.cmp(&a.slot).then(size(a).total_cmp(&size(b)));
+        boxes.min_by(|(_, a), (_, b)| order(a, b)).map(|(n, _)| (spot.page.id, n))
+    }
+
+    /// The box below the pointer, and what the pointer looks like there.
+    pub(super) fn look_under(&self, at: Point<Pixels>, cx: &App) -> (Option<BoxAt>, Option<CursorStyle>) {
+        if let Some(cursor) = self.editor.as_ref().and_then(|e| e.read(cx).cursor(at)) {
+            return (None, Some(cursor));
+        }
+        let hover = self.box_at(at, cx);
+        let cursor = hover.and_then(|hover| self.outline_of(hover, cx)).map(|(_, to_window)| text_cursor(to_window));
+        (hover, cursor)
+    }
+
+    /// The outline of a box in its own space, and the way from there to the window.
+    pub(super) fn outline_of(&self, (page, n): BoxAt, cx: &App) -> Option<(Rect, Affine)> {
+        let b = self.boxes.get(&page)?.found.get(n)?;
+        let to_window = self.to_window(&self.spot(page, cx)?, cx) * b.text.frame;
+        Some((outline(b.bounds, to_window), to_window))
+    }
+
+    // The mouse
+
+    pub(super) fn is_dragging(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
+    }
+
+    pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = event.position;
+        if !self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some()) {
+            self.finish(window, cx);
+            self.find_boxes_at(at, cx);
+            if let Some((page, n)) = self.box_at(at, cx) {
+                let (page, b) = (self.boxes[&page].page.clone(), self.boxes[&page].found[n].clone());
+                self.edit(&page, b.slot, (*b.text).clone(), window, cx);
+            }
+        }
+        if let Some(editor) = self.editor.clone() {
+            window.focus(&editor.read(cx).focus.clone(), cx);
+            editor.update(cx, |e, cx| e.press(event, cx));
+        } else {
+            window.focus(&self.focus, cx);
+            self.explain(at, cx);
+        }
+        if let Some((page, _)) = self.page_at(at, cx) {
+            self.project.update(cx, |p, cx| p.look_at(page, cx));
+        }
+    }
+
+    pub(super) fn pointed(&mut self, event: &MouseMoveEvent, is_over: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone()
+            && editor.read(cx).is_dragging()
+        {
+            editor.update(cx, |e, cx| match event.pressed_button {
+                Some(MouseButton::Left) => e.drag_to(event.position, cx),
+                // It was released somewhere else.
+                _ => e.release(cx),
+            });
+        } else if is_over && self.look_under(event.position, cx) != (self.hover, self.cursor) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn released(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone().filter(|e| e.read(cx).is_dragging()) {
+            editor.update(cx, |e, cx| e.release(cx));
+        }
+    }
+
+    /// Says why nothing happens when you click on something that isn't text, or on text that can't be changed.
+    fn explain(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((id, at)) = self.page_at(at, cx) else { return };
+        let Some(page) = self.project.read(cx).page(id) else { return };
+        let is_text = page.has_fixed_text_at(at);
+        let text = if is_text {
+            "This text can't be changed. You can add text on top."
+        } else if page.is_picture() && page.edits().is_empty() {
+            "This page is a picture, so there's no text that can be changed. You can add text on top."
+        } else {
+            return;
+        };
+        // Once for each page is enough.
+        if self.explained.insert((id, is_text)) {
+            cx.emit(Notice { text: text.into(), add_text_at: Some((id, at)) });
+        }
+    }
+}
+
+/// Where the outline of a box is, with some room around its letters.
+fn outline(bounds: Rect, to_window: Affine) -> Rect {
+    let zoom = scale_of(to_window);
+    bounds.inflate(ROOM.0 / zoom, ROOM.1 / zoom)
+}
+
+/// Listens to the mouse, above everything but the bar.
+pub fn pointer(view: Entity<PageView>) -> impl IntoElement {
+    let listen = move |_: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App| {
+        match view.read(cx).cursor {
+            Some(style) if view.read(cx).is_dragging(cx) => window.set_window_cursor_style(style),
+            Some(style) => window.set_cursor_style(style, &hitbox),
+            None => {}
+        }
+        window.on_mouse_event({
+            let (view, hitbox) = (view.clone(), hitbox.clone());
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                    view.update(cx, |view, cx| view.pressed(event, window, cx));
+                    // The keyboard is where it belongs already.
+                    window.prevent_default();
+                }
+            }
+        });
+        window.on_mouse_event({
+            let (view, hitbox) = (view.clone(), hitbox.clone());
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase.capture() {
+                    let is_over = hitbox.is_hovered(window);
+                    view.update(cx, |view, cx| view.pointed(event, is_over, cx));
+                }
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.capture() && event.button == MouseButton::Left {
+                view.update(cx, |view, cx| view.released(cx));
+            }
+        });
+    };
+    canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), listen)
+        .absolute()
+        .inset_0()
+        .size_full()
+}

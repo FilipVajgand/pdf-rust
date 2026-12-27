@@ -2,16 +2,20 @@
 
 mod actions;
 mod dialogs;
+mod editor;
+mod format_bar;
 mod look;
 mod mac;
 mod page_view;
 mod project;
 mod raster;
+mod shapes;
 mod sidebar;
 mod workspace;
 
 pub use actions::*;
 pub use dialogs::AskWhere;
+pub use editor::{Notice, TextEditor};
 pub use page_view::PageView;
 pub use project::Project;
 pub use sidebar::Sidebar;
@@ -22,7 +26,21 @@ use gpui::*;
 use gpui_component::{Root, TitleBar};
 use std::{borrow::Cow, path::PathBuf};
 
-gpui_kit_assets::icon_assets!(Icons, [FileOutput, RotateCcw, RotateCw, Trash]);
+gpui_kit_assets::icon_assets!(
+    Icons,
+    [
+        Bold,
+        FileOutput,
+        Italic,
+        RotateCcw,
+        RotateCw,
+        TextAlignCenter,
+        TextAlignEnd,
+        TextAlignJustify,
+        TextAlignStart,
+        Trash
+    ]
+);
 
 /// The app's icons and those of the standard controls.
 pub struct Assets;
