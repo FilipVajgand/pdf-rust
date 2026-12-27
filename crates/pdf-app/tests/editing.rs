@@ -3,50 +3,12 @@
 
 mod common;
 
-use common::{CMD, SHIFT, Screen, color, file, pdf::PdfBuilder};
+use common::{pdf::PdfBuilder, *};
 use gpui::*;
-use pdf_core::{Align, Color, FontUse, TextBox, installed};
-use std::{path::PathBuf, prelude::v1::test};
+use std::prelude::v1::test;
 
-const NONE: Modifiers = Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
 /// The outline of a box that's in the way: #D98A00.
 const AMBER: [u8; 3] = [0xD9, 0x8A, 0x00];
-
-fn sample(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pdf-core/tests/files").join(name)
-}
-
-fn page(content: &str) -> PathBuf {
-    let b = PdfBuilder::new().font("F1", "Helvetica").font("F2", "Helvetica-Bold");
-    file("page.pdf", &b.page(400.0, 300.0, content).build())
-}
-
-fn at(x: f64, y: f64, text: &str) -> String {
-    format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
-}
-
-fn lines(x: f64, top: f64, texts: &[&str]) -> String {
-    texts.iter().enumerate().map(|(i, text)| at(x, top - 14.0 * i as f64, text)).collect()
-}
-
-const PARAGRAPH: [&str; 3] = ["Please arrive at the airport at", "least two hours before your", "flight leaves."];
-
-fn is_near(a: Pixels, b: Pixels, off: f32) -> bool {
-    f32::from(a - b).abs() < off
-}
-
-/// The fonts that a word is written with in the saved file.
-fn fonts_of(s: &mut Screen, word: &str) -> Vec<String> {
-    let t = s.saved(0);
-    let boxes: Vec<TextBox> = t.blocks().iter().map(|b| TextBox::from_block(&t, b)).collect();
-    let b = boxes.iter().find(|b| b.text().contains(word)).unwrap();
-    let start = b.text()[..b.text().find(word).unwrap()].chars().count();
-    let chars = &b.chars[start..start + word.chars().count()];
-    let mut fonts: Vec<String> =
-        chars.iter().filter_map(|c| c.was?.letter).map(|l| t.fonts[t.letters[l].font].name.clone()).collect();
-    fonts.dedup();
-    fonts
-}
 
 // Typing
 
@@ -158,6 +120,76 @@ fn accent_input() {
     assert_eq!(s.lines(0), ["Cafe 14"]);
 }
 
+#[test]
+fn unfinished_accents() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Cafe 14"))]);
+    s.click_after("Cafe");
+    let mark = |s: &mut Screen, text: &str, selected: std::ops::Range<usize>| {
+        s.editor(|e, window, cx| e.replace_and_mark_text_in_range(None, text, Some(selected), window, cx));
+        s.settle();
+    };
+    // Part of it can be selected, and what comes next replaces all of it.
+    mark(&mut s, "abc", 1..2);
+    assert_eq!(s.selected_text(), "b");
+    mark(&mut s, "xy", 2..2);
+    assert_eq!(s.lines(0), ["Cafexy 14"]);
+    // Deleting ends it.
+    s.keys("backspace");
+    assert_eq!(s.editor(|e, window, cx| e.marked_text_range(window, cx)), None);
+    s.type_text("s");
+    assert_eq!(s.lines(0), ["Cafexs 14"]);
+}
+
+#[test]
+fn what_replaces_deleted_words_looks_like_them() {
+    let content = "BT /F1 12 Tf 50 200 Td (Boarding ) Tj /F2 12 Tf (starts) Tj /F1 12 Tf ( at nine) Tj ET";
+    let mut s = Screen::new(&[page(content)]);
+    let word = s.find(0, "starts").center();
+    s.click_with(word, NONE, 2);
+    s.keys("backspace");
+    s.type_text("ends");
+    assert_eq!(s.lines(0), ["Boarding ends at nine"]);
+    assert_eq!(fonts_of(&mut s, "ends"), ["Helvetica-Bold"]);
+}
+
+#[test]
+fn tab_does_nothing() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    s.click_after("Gate 14");
+    s.keys("tab shift-tab");
+    s.type_text("5");
+    assert_eq!(s.lines(0), ["Gate 145"]);
+}
+
+#[test]
+fn caret_blinks_while_the_window_is_in_front() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    let first = s.window;
+    let to_front = |s: &mut Screen, window: AnyWindowHandle| {
+        s.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+        s.settle();
+    };
+    to_front(&mut s, first);
+    s.click_after("Gate 14");
+    let has_caret = |s: &mut Screen| {
+        let caret = s.caret().center();
+        color(&s.shot("caret"), caret) != [255; 3]
+    };
+    assert!(has_caret(&mut s));
+    s.wait(0.55);
+    assert!(!has_caret(&mut s));
+    // What you type shows it again right away.
+    s.type_text("5");
+    assert!(has_caret(&mut s));
+    let other = s.cx.open_window(size(px(100.), px(100.)), |_, cx| cx.new(|_| Empty)).unwrap();
+    to_front(&mut s, other.into());
+    assert!(!has_caret(&mut s));
+    s.wait(0.55);
+    assert!(!has_caret(&mut s));
+    to_front(&mut s, first);
+    assert!(has_caret(&mut s));
+}
+
 // Undo
 
 #[test]
@@ -196,6 +228,58 @@ fn typing_somewhere_else_is_another_step() {
     assert_eq!(s.lines(0), ["Gate 1456"]);
     s.keys("cmd-z");
     assert_eq!(s.lines(0), ["Gate 14"]);
+}
+
+#[test]
+fn undo_puts_the_caret_where_it_changed_something() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14 opens at nine"))]);
+    s.click_after("Gate 1");
+    s.type_text("9");
+    s.keys("cmd-down cmd-z");
+    assert_eq!(s.around_caret(), ("Gate 1".into(), "4 opens at nine".into()));
+    s.keys("cmd-down cmd-shift-z");
+    assert_eq!(s.around_caret(), ("Gate 19".into(), "4 opens at nine".into()));
+}
+
+fn two_pages() -> std::path::PathBuf {
+    let b = PdfBuilder::new().font("F1", "Helvetica").page(400., 300., &at(50., 250., "Gate 14"));
+    file("two.pdf", &b.page(400., 300., &at(50., 250., "Seat 7A")).build())
+}
+
+#[test]
+fn undo_shows_what_it_changed() {
+    let mut s = Screen::new(&[two_pages()]);
+    s.click_after("Gate");
+    s.type_text("s");
+    s.keys("escape escape");
+    let view = s.pages();
+    s.scroll(view.center(), 0., -600., NONE);
+    assert!(s.find(0, "Gates").bottom() < view.top());
+    s.keys("cmd-z");
+    let gate = s.find(0, "Gate");
+    assert!(gate.top() > view.top() && gate.bottom() < view.bottom(), "{gate:?} in {view:?}");
+    assert_eq!(s.selected(), [1]);
+    // If it's in sight, nothing moves, not even if the page starts further up.
+    s.scroll(view.center(), 0., 1000., NONE);
+    s.scroll(view.center(), 0., -50., NONE);
+    let before = s.page(0);
+    assert!(before.top() < view.top());
+    s.keys("cmd-shift-z");
+    assert_eq!((s.page(0), s.lines(0)), (before, vec!["Gates 14".to_owned()]));
+}
+
+#[test]
+fn undo_of_a_turn_shows_the_page() {
+    let mut s = Screen::new(&[two_pages()]);
+    let (first, second) = (s.thumbnail(0).center(), s.thumbnail(1).center());
+    s.click(second);
+    s.keys("cmd-r");
+    s.click(first);
+    let view = s.pages();
+    assert!(s.page(1).top() > view.center().y);
+    s.keys("cmd-z");
+    assert!(s.page(1).top() < view.center().y);
+    assert_eq!(s.selected(), [2]);
 }
 
 #[test]
@@ -276,11 +360,94 @@ fn amber_when_overlapping() {
     s.click_after("1");
     assert!(!s.editor(|e, _, _| e.is_in_the_way()));
     assert_ne!(edge(&mut s), AMBER);
-    s.type_text("2 or 13");
+    s.type_text("2");
+    assert!(!s.editor(|e, _, _| e.is_in_the_way()));
+    s.type_text(" or 13");
     assert!(s.editor(|e, _, _| e.is_in_the_way()));
     assert_eq!(edge(&mut s), AMBER);
     s.keys("cmd-z");
     assert!(!s.editor(|e, _, _| e.is_in_the_way()));
+}
+
+#[test]
+fn a_box_is_at_least_one_letter_wide() {
+    let mut s = Screen::new(&[page(&at(150., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    let (left, right) = (s.handle(false), s.handle(true));
+    s.drag(right, left - point(px(60.), px(0.)));
+    assert!(s.handle(true).x > left.x + px(12.));
+    assert_eq!(s.lines(0).concat(), "Gate14");
+    assert!(s.lines(0).len() > 3, "{:?}", s.lines(0));
+    assert!(is_near(s.handle(false).x, left.x, 1.));
+}
+
+#[test]
+fn a_centered_box_keeps_its_other_side() {
+    let mut s = Screen::new(&[page(&at(150., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    s.click(bar("center"));
+    let (left, right) = (s.handle(false), s.handle(true));
+    s.drag(right, right + point(px(60.), px(0.)));
+    assert!(is_near(s.handle(false).x, left.x, 1.) && is_near(s.handle(true).x, right.x + px(60.), 1.));
+    let text = s.find(0, "Gate 14");
+    assert!(is_near(text.center().x, (left.x + right.x) / 2. + px(30.), 1.5), "{text:?}");
+}
+
+#[test]
+fn a_drag_ends_when_the_button_was_released_elsewhere() {
+    let mut s = Screen::new(&[page(&at(150., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    let right = s.handle(true);
+    let to = |by: f32| right + point(px(by), px(0.));
+    s.press(right, NONE, 1);
+    s.move_to(to(40.), Some(MouseButton::Left));
+    s.move_to(to(80.), None);
+    s.move_to(to(120.), None);
+    assert!(!s.editor(|e, _, _| e.is_dragging()));
+    assert!(is_near(s.handle(true).x, right.x + px(40.), 1.));
+}
+
+#[test]
+fn a_shaky_click_on_the_outline_moves_nothing() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    let b = s.outline();
+    let edge = point(b.center().x, b.top());
+    s.press(edge, NONE, 1);
+    s.move_to(edge + point(px(2.), px(1.)), Some(MouseButton::Left));
+    s.release(edge, NONE, 1);
+    assert!(s.editor(|e, _, _| e.is_box_selected()));
+    assert!(s.project(|p, _| p.is_saved()));
+}
+
+#[test]
+fn a_moved_box_is_above_what_it_covers() {
+    let content = [at(50., 200., "Gate 14 opens at nine"), at(60., 100., "Seat 7A")].concat();
+    let mut s = Screen::new(&[page(&content)]);
+    let (gate, seat) = (s.find(0, "Gate"), s.find(0, "Seat 7A"));
+    s.click_after("Gate");
+    let b = s.outline();
+    let edge = point(b.center().x, b.top());
+    s.drag(edge, edge + point(px(0.), seat.top() - gate.top()));
+    // What's below it can't be clicked, so it isn't outlined either.
+    s.move_to(s.pages().bottom_right() - point(px(30.), px(30.)), None);
+    let without = s.shot("moved");
+    s.move_to(seat.center(), None);
+    assert!(s.shot("moved") == without);
+    s.keys("escape escape");
+    s.click(seat.center());
+    let (before, after) = s.around_caret();
+    assert_eq!(before + &after, "Gate 14 opens at nine");
+}
+
+#[test]
+fn the_smaller_of_two_boxes_is_meant() {
+    let content = format!("BT 0.8 g /F1 200 Tf 40 80 Td (OO) Tj ET 0 g {}", at(100., 145., "Paid"));
+    let mut s = Screen::new(&[page(&content)]);
+    let word = s.find(0, "Paid").center();
+    s.click(word);
+    let (before, after) = s.around_caret();
+    assert_eq!(before + &after, "Paid");
 }
 
 #[test]
@@ -303,6 +470,7 @@ fn escape_then_backspace_deletes() {
     // A click on the outline selects the box as well.
     let b = s.outline();
     s.click(point(b.center().x, b.bottom()));
+    assert!(s.editor(|e, _, _| e.is_box_selected()));
     s.keys("delete");
     assert_eq!(s.lines(0), ["Gate 14"]);
 }
@@ -341,6 +509,13 @@ fn selection_by_word_and_line() {
     s.press(from, NONE, 2);
     s.move_to(point(to.left() + px(3.), to.center().y), Some(MouseButton::Left));
     s.release(to.center(), NONE, 2);
+    assert_eq!(s.selected_text(), "arrive at the airport");
+    // It can also go back from there.
+    s.press(to.center(), NONE, 1);
+    s.release(to.center(), NONE, 1);
+    s.press(to.center(), NONE, 2);
+    s.move_to(from, Some(MouseButton::Left));
+    s.release(from, NONE, 2);
     assert_eq!(s.selected_text(), "arrive at the airport");
     // Typing replaces it.
     s.type_text("be on time");
@@ -394,8 +569,7 @@ fn copy_cut_and_paste() {
     let word = s.find(0, "14").center();
     s.click_with(word, NONE, 2);
     s.keys("cmd-c");
-    let copied = |s: &mut Screen| s.cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
-    assert_eq!(copied(&mut s).as_deref(), Some("14"));
+    assert_eq!(s.copied().as_deref(), Some("14"));
     s.keys("cmd-x cmd-left cmd-v");
     assert_eq!(s.lines(0), ["14Gate"]);
     // Text from other programs often comes with a line break at its end.
@@ -404,133 +578,14 @@ fn copy_cut_and_paste() {
     assert_eq!(s.lines(0), ["141 2Gate"]);
     s.keys("cmd-z");
     assert_eq!(s.lines(0), ["14Gate"]);
-}
-
-// The bar
-
-/// The middle of a control in the bar above the page.
-fn bar(control: &str) -> Point<Pixels> {
-    let x = match control {
-        "font" => 100.,
-        "smaller" => 214.,
-        "size" => 250.,
-        "larger" => 286.,
-        "bold" => 322.,
-        "italic" => 350.,
-        "color" => 386.,
-        "left" => 422.,
-        "center" => 450.,
-        "right" => 478.,
-        "justify" => 506.,
-        _ => panic!("no {control:?}"),
-    };
-    point(px(219. + x), px(52. + 20.))
-}
-
-#[test]
-fn bar_changes_selected_words() {
-    let mut s = Screen::new(&[page(&at(50., 200., "Boarding starts at gate 14"))]);
-    let word = s.find(0, "starts").center();
-    s.click_with(word, NONE, 2);
-    s.shot("bar");
-    s.click(bar("bold"));
-    assert_eq!(fonts_of(&mut s, "starts"), ["Helvetica-Bold"]);
-    assert_eq!(
-        (fonts_of(&mut s, "Boarding"), fonts_of(&mut s, "gate")),
-        (vec!["Helvetica".into()], vec!["Helvetica".into()])
-    );
-    // The words are still selected, and the keyboard still goes to them.
-    assert_eq!(s.selected_text(), "starts");
-    s.keys("cmd-b");
-    assert_eq!(fonts_of(&mut s, "starts"), ["Helvetica"]);
-    s.click(bar("larger"));
-    s.click(bar("larger"));
-    let size = |s: &mut Screen, word: &str| {
-        let b = s.boxes(0).into_iter().find(|b| b.text().contains(word)).unwrap();
-        let i = b.text()[..b.text().find(word).unwrap()].chars().count();
-        b.styles[b.chars[i].style].size
-    };
-    assert_eq!((size(&mut s, "starts"), size(&mut s, "gate")), (14., 12.));
-    s.click(bar("smaller"));
-    assert_eq!(size(&mut s, "starts"), 13.);
-}
-
-#[test]
-fn bar_changes_the_whole_box_without_a_selection() {
-    let mut s = Screen::new(&[page(&[at(50., 200., "Boarding at 14"), at(50., 100., "Seat 7A")].concat())]);
-    s.click_after("Boarding");
-    s.click(bar("size"));
-    s.keys("cmd-a");
-    s.type_text("20");
-    s.keys("enter");
-    let sizes: Vec<f64> = s.boxes(0).iter().map(|b| b.styles[0].size).collect();
-    assert_eq!(sizes, [20., 12.]);
-    // The keyboard is back in the text.
-    s.type_text("!");
-    assert_eq!(s.lines(0)[0], "Boarding! at 14");
-    s.keys("cmd-i");
-    assert_eq!(fonts_of(&mut s, "Boarding!"), ["Helvetica-Oblique"]);
-}
-
-#[test]
-fn bar_changes_the_color() {
-    let mut s = Screen::new(&[page(&at(50., 200., "Boarding at 14"))]);
-    s.click_after("Boarding");
-    s.click(bar("color"));
-    s.shot("colors");
-    // The first row starts with black, the second one with red.
-    s.click(bar("color") + point(px(6.), px(60.)));
-    let red = |b: &TextBox| match b.styles[0].color {
-        Color::File { seen: Some([r, g, b, _]), .. } => r > 180 && g < 80 && b < 80,
-        other => panic!("{other:?}"),
-    };
-    assert!(red(&s.boxes(0)[0]), "{:?}", s.boxes(0)[0].styles[0].color);
-    s.type_text("s");
-    assert_eq!(s.lines(0), ["Boardings at 14"]);
-}
-
-#[test]
-fn bar_aligns_the_box() {
-    let mut s = Screen::new(&[page(&at(150., 200., "Total 12"))]);
-    let before = s.find(0, "Total 12");
-    s.click_after("Total 12");
-    s.click(bar("right"));
-    assert_eq!(s.editor(|e, _, _| e.text().align), Align::Right);
-    s.type_text("5.00");
-    let after = s.find(0, "Total 125.00");
-    assert!(is_near(after.right(), before.right(), 1.) && after.left() < before.left() - px(10.));
-}
-
-#[test]
-fn bar_fits_the_smallest_window() {
-    let mut s = Screen::sized(&[page(&at(50., 200., "Boarding at 14"))], size(px(680.), px(420.)));
-    let word = s.find(0, "at").center();
-    s.click(word);
-    s.shot("smallest");
-    // Only the list of fonts gets narrower.
-    let off = 1100. - 680. - (1100. - 219. - 532.);
-    s.click(bar("justify") - point(px(off), px(0.)));
-    assert_eq!(s.editor(|e, _, _| e.text().align), Align::Justify);
-    s.click(bar("bold") - point(px(off), px(0.)));
-    assert_eq!(fonts_of(&mut s, "Boarding"), ["Helvetica-Bold"]);
-}
-
-#[test]
-fn bar_lists_the_fonts() {
-    let mut s = Screen::new(&[sample("chrome-letter.pdf")]);
-    s.click_after("Signed on 1");
-    s.click(bar("font"));
-    s.wait(0.5);
-    s.shot("fonts");
-    s.type_text("courier new");
-    s.wait(0.5);
-    s.shot("fonts-found");
-    s.keys("enter");
-    let font = s.editor(|e, _, _| e.text().font(0));
-    let FontUse::Installed(face) = font else { panic!("{font:?}") };
-    assert_eq!(installed().face(face).family, "Courier New");
-    s.type_text("2");
-    assert!(s.lines(0).contains(&"Signed on 12 December 2026 in Paris".to_owned()), "{:?}", s.lines(0));
+    // Nothing is selected, so nothing is cut.
+    s.keys("cmd-x");
+    assert_eq!((s.lines(0), s.copied().as_deref()), (vec!["14Gate".to_owned()], Some("1\t2\r\n")));
+    // With the whole box selected, it's about all of its text.
+    s.keys("escape cmd-c cmd-v");
+    assert_eq!((s.lines(0), s.copied().as_deref()), (vec!["14Gate".to_owned()], Some("14Gate ")));
+    s.keys("cmd-x");
+    assert_eq!(s.lines(0), [""; 0]);
 }
 
 // What the app tells you
@@ -552,6 +607,30 @@ fn swap_notice_text() {
 }
 
 #[test]
+fn an_unfinished_accent_needs_no_notice() {
+    let mut s = Screen::new(&[sample("chrome-letter.pdf")]);
+    s.click_after("Signed on 1");
+    s.editor(|e, window, cx| e.replace_and_mark_text_in_range(None, "´", None, window, cx));
+    s.settle();
+    assert_eq!(s.told(), [""; 0]);
+    s.editor(|e, window, cx| e.replace_text_in_range(None, "é", window, cx));
+    s.settle();
+    assert_eq!(s.told(), ["“é” isn't in this PDF's Georgia, so that word uses the Georgia on this Mac."]);
+}
+
+#[test]
+fn letters_that_no_font_has() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    // Whoever types it again wants to know why again.
+    for n in 1..3 {
+        s.type_text("\u{378}");
+        assert_eq!(s.told(), vec!["No font on this Mac has “\u{378}”."; n]);
+    }
+    assert_eq!(s.lines(0), ["Gate 14"]);
+}
+
+#[test]
 fn scan_offers_add_text() {
     let scan = "q 300 0 0 200 50 50 cm 0.8 g 0 0 1 1 re f Q BT 3 Tr /F1 12 Tf 60 200 Td (Hidden words) Tj ET";
     let mut s = Screen::new(&[page(scan)]);
@@ -570,6 +649,42 @@ fn scan_offers_add_text() {
     assert_eq!(s.lines(0), ["Seat 7A"]);
     let text = s.find(0, "Seat 7A");
     assert!(is_near(text.left(), at.x, 2.) && is_near(text.center().y, at.y, 4.), "{text:?} {at:?}");
+}
+
+#[test]
+fn added_text_is_upright_on_a_turned_page() {
+    let mut s = Screen::new(&[page("")]);
+    s.keys("cmd-r");
+    let at = s.page(0).center();
+    s.add_text(0, at);
+    s.type_text("Seat 7A");
+    let text = s.find(0, "Seat 7A");
+    assert!(text.size.width > text.size.height * 2., "{text:?}");
+    assert!(is_near(text.left(), at.x, 2.) && is_near(text.center().y, at.y, 4.), "{text:?} {at:?}");
+}
+
+#[test]
+fn undo_takes_added_text_away() {
+    let mut s = Screen::new(&[page("")]);
+    let at = s.page(0).center();
+    s.add_text(0, at);
+    s.type_text("Seat");
+    s.keys("cmd-z");
+    assert!(!s.is_editing());
+    assert_eq!(s.lines(0), [""; 0]);
+    s.keys("cmd-shift-z");
+    assert_eq!(s.lines(0), ["Seat"]);
+}
+
+#[test]
+fn a_scan_with_added_text_needs_no_explanation() {
+    let mut s = Screen::new(&[page("q 300 0 0 200 50 50 cm 0.8 g 0 0 1 1 re f Q")]);
+    let at = s.page(0).center();
+    s.add_text(0, at);
+    s.type_text("Seat");
+    s.keys("escape escape");
+    s.click(at + point(px(0.), px(100.)));
+    assert_eq!(s.told(), [""; 0]);
 }
 
 #[test]
@@ -619,6 +734,73 @@ fn typing_at_the_bottom_scrolls() {
 }
 
 #[test]
+fn the_view_stays_put_while_the_mouse_is_down() {
+    let mut s = Screen::new(&[page(&at(50., 150., "Boarding starts at gate 14 and ends at nine sharp"))]);
+    s.keys("cmd-= cmd-= cmd-= cmd-=");
+    let view = s.pages();
+    // A click close to the edge scrolls once it's over.
+    s.scroll_to("starts", point(view.center().x, view.bottom() - px(12.)));
+    let (word, before) = (s.find(0, "starts").center(), s.page(0));
+    s.press(word, NONE, 1);
+    assert_eq!(s.page(0), before);
+    s.release(word, NONE, 1);
+    assert!(s.caret().bottom() < view.bottom() - px(12.));
+    // Dragging a side doesn't bring back a caret that's out of sight.
+    s.click_after("Board");
+    s.scroll(view.center(), -800., 0., NONE);
+    let (right, before) = (s.handle(true), s.page(0));
+    assert!(s.caret().right() < view.left() && right.x < view.right(), "{right:?}");
+    s.press(right, NONE, 1);
+    s.move_to(right - point(px(50.), px(0.)), Some(MouseButton::Left));
+    assert_eq!(s.page(0), before);
+}
+
+#[test]
+fn the_bar_does_not_cover_the_caret() {
+    let mut s = Screen::new(&[page(&(at(50., 288., "Gate 14") + &at(50., 150., "Seat 7A")))]);
+    let below = s.pages().top() + px(40.);
+    s.click_after("Gate");
+    assert!(s.caret().top() > below, "{:?}", s.caret());
+    // Also further down the page.
+    s.keys("escape escape cmd-= cmd-= cmd-= cmd-=");
+    let place = point(s.pages().center().x, below - px(10.));
+    s.scroll_to("Seat", place);
+    s.click_after("Seat");
+    assert!(s.caret().top() > below, "{:?}", s.caret());
+}
+
+#[test]
+fn a_click_finds_text_that_was_typed_a_moment_ago() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    s.click_after("Gate 14");
+    let position = s.caret().center() + point(px(60.), px(0.));
+    // All of this happens before the app had time to look for the boxes again.
+    let key = |key: &'static str| Keystroke::parse(key).unwrap();
+    let letters = " or gate 15".chars().map(|c| Keystroke { key_char: Some(c.to_string()), ..key("a") });
+    let (button, modifiers) = (MouseButton::Left, NONE);
+    let press = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+    let mut keys: Vec<Keystroke> = letters.collect();
+    keys.extend([key("escape"), key("escape")]);
+    for key in keys {
+        s.cx.update_window(s.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+    }
+    let press = press.to_platform_input();
+    s.cx.update_window(s.window, |_, window, cx| window.dispatch_event(press, cx)).unwrap();
+    s.release(position, NONE, 1);
+    assert_eq!(s.around_caret().0, "Gate 14 or gate");
+}
+
+#[test]
+fn clicking_text_selects_its_page() {
+    let b = PdfBuilder::new().font("F1", "Helvetica").page(400., 120., &at(50., 60., "Gate 14"));
+    let mut s = Screen::new(&[file("two.pdf", &b.page(400., 120., &at(50., 60., "Seat 7A")).build())]);
+    assert_eq!(s.selected(), [1]);
+    let seat = s.find(1, "Seat").center();
+    s.click(seat);
+    assert_eq!((s.selected(), s.is_editing()), (vec![2], true));
+}
+
+#[test]
 fn the_page_list_takes_over() {
     let two = PdfBuilder::new().font("F1", "Helvetica").page(400.0, 300.0, &at(50., 200., "Gate 14"));
     let mut s = Screen::new(&[file("two.pdf", &two.page(400.0, 300.0, &at(50., 200., "Seat 7A")).build())]);
@@ -648,7 +830,6 @@ fn menus_reach_the_text() {
     assert_eq!(s.lines(0), [""; 0]);
     s.act(pdf_app::Undo);
     assert_eq!(s.lines(0), ["Gate 14"]);
-    let _ = CMD;
 }
 
 /// How long it takes from pressing a key until the letter is on screen, on a page of every real file. This is

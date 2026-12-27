@@ -934,9 +934,7 @@ fn changing(d: Div, cx: &mut Context<TextEditor>) -> Div {
         .on_action(cx.listener(|e: &mut E, _: &input::Copy, _, cx| e.copy(cx)))
         .on_action(cx.listener(|e: &mut E, _: &input::Cut, _, cx| {
             e.copy(cx);
-            if e.is_box_selected || !e.selected().is_empty() {
-                e.delete(|e| e.caret.index, cx);
-            }
+            e.delete(|e| e.caret.index, cx);
         }))
         .on_action(cx.listener(|e: &mut E, _: &input::Paste, _, cx| e.paste(cx)))
         .on_action(cx.listener(|e: &mut E, _: &input::Undo, _, cx| e.project.update(cx, Project::undo)))

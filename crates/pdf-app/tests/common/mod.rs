@@ -5,6 +5,7 @@
 pub mod pdf;
 
 use gpui::*;
+use pdf::PdfBuilder;
 use pdf_app::{Notice, PageView, Project, TextEditor, Workspace};
 use pdf_core::{PageId, PageText, Source, TextBox, kurbo};
 use std::{path::PathBuf, sync::Arc};
@@ -47,6 +48,8 @@ struct Told(Vec<String>);
 
 impl Global for Told {}
 
+pub const NONE: Modifiers = Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
+
 /// Writes a file into this test's own folder.
 pub fn file(name: &str, bytes: &[u8]) -> PathBuf {
     let test = std::thread::current().name().unwrap_or("test").replace("::", "-");
@@ -54,6 +57,61 @@ pub fn file(name: &str, bytes: &[u8]) -> PathBuf {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(name), bytes).unwrap();
     folder.join(name)
+}
+
+pub fn sample(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pdf-core/tests/files").join(name)
+}
+
+pub fn page(content: &str) -> PathBuf {
+    let b = PdfBuilder::new().font("F1", "Helvetica").font("F2", "Helvetica-Bold");
+    file("page.pdf", &b.page(400.0, 300.0, content).build())
+}
+
+pub fn at(x: f64, y: f64, text: &str) -> String {
+    format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+pub fn lines(x: f64, top: f64, texts: &[&str]) -> String {
+    texts.iter().enumerate().map(|(i, text)| at(x, top - 14.0 * i as f64, text)).collect()
+}
+
+pub const PARAGRAPH: [&str; 3] = ["Please arrive at the airport at", "least two hours before your", "flight leaves."];
+
+pub fn is_near(a: Pixels, b: Pixels, off: f32) -> bool {
+    f32::from(a - b).abs() < off
+}
+
+/// The middle of a control in the bar above the page.
+pub fn bar(control: &str) -> Point<Pixels> {
+    let x = match control {
+        "font" => 100.,
+        "smaller" => 214.,
+        "size" => 250.,
+        "larger" => 286.,
+        "bold" => 322.,
+        "italic" => 350.,
+        "color" => 386.,
+        "left" => 422.,
+        "center" => 450.,
+        "right" => 478.,
+        "justify" => 506.,
+        _ => panic!("no {control:?}"),
+    };
+    point(px(219. + x), px(52. + 20.))
+}
+
+/// The fonts that a word is written with in the saved file.
+pub fn fonts_of(s: &mut Screen, word: &str) -> Vec<String> {
+    let t = s.saved(0);
+    let boxes: Vec<TextBox> = t.blocks().iter().map(|b| TextBox::from_block(&t, b)).collect();
+    let b = boxes.iter().find(|b| b.text().contains(word)).unwrap();
+    let start = b.text()[..b.text().find(word).unwrap()].chars().count();
+    let chars = &b.chars[start..start + word.chars().count()];
+    let mut fonts: Vec<String> =
+        chars.iter().filter_map(|c| c.was?.letter).map(|l| t.fonts[t.letters[l].font].name.clone()).collect();
+    fonts.dedup();
+    fonts
 }
 
 impl Screen {
@@ -171,6 +229,12 @@ impl Screen {
     pub fn scroll(&mut self, position: Point<Pixels>, x: f32, y: f32, modifiers: Modifiers) {
         let delta = ScrollDelta::Pixels(point(px(x), px(y)));
         self.send(ScrollEvent { position, delta, modifiers, ..Default::default() });
+    }
+
+    /// Scrolls so that some words are around this place in the window.
+    pub fn scroll_to(&mut self, words: &str, place: Point<Pixels>) {
+        let way = place - self.find(0, words).center();
+        self.scroll(self.pages().center(), way.x.into(), way.y.into(), NONE);
     }
 
     pub fn drop_files(&mut self, files: &[PathBuf], position: Point<Pixels>) {
@@ -369,6 +433,17 @@ impl Screen {
 
     pub fn outline(&mut self) -> Bounds<Pixels> {
         self.editor(|e, _, _| e.box_bounds())
+    }
+
+    pub fn copied(&mut self) -> Option<String> {
+        self.cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    }
+
+    /// Puts a new text box on a page.
+    pub fn add_text(&mut self, index: usize, at: Point<Pixels>) {
+        let (page, at) = self.view(|v, cx| v.page_at(at, cx)).expect("a page is there");
+        assert_eq!(page, self.page_id(index));
+        self.workspace_update(|w, window, cx| w.view.update(cx, |v, cx| v.add_text(page, at, window, cx)));
     }
 
     pub fn caret(&mut self) -> Bounds<Pixels> {
