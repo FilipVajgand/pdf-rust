@@ -11,6 +11,13 @@ rust-version = "1.95"
 hayro = "0.10"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 fontdb = "0.24"
+anyhow = "1"
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+gpui_platform_apple = "0.3"
+gpui-component = "1.1"
+gpui-kit-assets = "1.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The libraries do the heavy lifting, so they're optimised even in debug builds.
 [profile.dev.package."*"]

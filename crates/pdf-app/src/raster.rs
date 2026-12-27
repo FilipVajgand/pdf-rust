@@ -1,0 +1,187 @@
+//! Pictures of pages. They're drawn in the background and kept while they're near the screen.
+
+use crate::Project;
+use gpui::{AppContext, Context, RenderImage, Task};
+use pdf_core::{Page, PageId, Part, kurbo::Rect};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+/// Pages are drawn in squares of this many pixels, so that several processor cores can share the
+/// work, and so that a page magnified a lot only needs the squares on screen.
+const TILE: u32 = 1024;
+
+/// How long a damaged page may take before the app gives up on it.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A picture and the area of the page it covers, in points from the page's top left.
+pub struct Piece {
+    pub area: Rect,
+    pub image: Arc<RenderImage>,
+}
+
+/// What to show for a page right now.
+#[derive(Default)]
+pub struct Picture {
+    pub pieces: Vec<Piece>,
+    pub failed: bool,
+}
+
+#[derive(Default)]
+pub struct Rasters {
+    pages: HashMap<PageId, Vec<Layer>>,
+    thumbnails: HashMap<PageId, Vec<Layer>>,
+    last_layer: u64,
+}
+
+/// One version of a page at one size.
+struct Layer {
+    id: u64,
+    page: Arc<Page>,
+    /// Pixels per point.
+    scale: f32,
+    tiles: HashMap<(u32, u32), Tile>,
+}
+
+enum Tile {
+    /// Being drawn. Dropping the tasks stops the work, if it hasn't begun.
+    Waiting { _tasks: [Task<()>; 2] },
+    Ready(Arc<RenderImage>),
+    Failed,
+}
+
+impl Rasters {
+    /// A page's picture at `scale` pixels per point. Whatever is missing in `wanted` gets drawn, and
+    /// the project is notified when it's there. Both areas are in points from the page's top left.
+    pub fn page(&mut self, page: &Arc<Page>, scale: f32, visible: Rect, wanted: Rect, cx: &mut Context<Project>) -> Picture {
+        let layers = self.pages.entry(page.id).or_default();
+        let mut picture = show(layers, &mut self.last_layer, page, scale, visible, wanted, cx);
+        if !layers[0].covers(visible)
+            && let Some(small) = self.thumbnails.get(&page.id).and_then(|t| t.first()).filter(|t| t.page.turns == page.turns)
+        {
+            picture.pieces.splice(0..0, small.pieces());
+        }
+        picture
+    }
+
+    pub fn thumbnail(&mut self, page: &Arc<Page>, scale: f32, cx: &mut Context<Project>) -> Picture {
+        let (w, h) = page.size();
+        let all = Rect::new(0.0, 0.0, w, h);
+        show(self.thumbnails.entry(page.id).or_default(), &mut self.last_layer, page, scale, all, all, cx)
+    }
+
+    /// Forgets the large pictures of all other pages.
+    pub fn keep_only(&mut self, near: &[PageId]) {
+        self.pages.retain(|id, _| near.contains(id));
+    }
+
+    fn finish(&mut self, layer: u64, at: (u32, u32), image: Option<Arc<RenderImage>>) {
+        let mut layers = self.pages.values_mut().chain(self.thumbnails.values_mut()).flatten();
+        if let Some(layer) = layers.find(|l| l.id == layer) {
+            layer.tiles.insert(at, image.map_or(Tile::Failed, Tile::Ready));
+        }
+    }
+}
+
+fn show(
+    layers: &mut Vec<Layer>,
+    last: &mut u64,
+    page: &Arc<Page>,
+    scale: f32,
+    visible: Rect,
+    wanted: Rect,
+    cx: &mut Context<Project>,
+) -> Picture {
+    // A turned page has a different shape, so older pictures don't fit it.
+    layers.retain(|l| l.page.turns == page.turns);
+    // Only one version or size is drawn at a time. While typing or zooming fast this skips the
+    // steps in between instead of falling behind.
+    if layers.is_empty() || !layers.iter().any(|l| l.is(page, scale) || l.is_busy()) {
+        *last += 1;
+        layers.push(Layer { id: *last, page: page.clone(), scale, tiles: HashMap::new() });
+    }
+    if let Some(layer) = layers.iter_mut().find(|l| l.is(page, scale)) {
+        for at in [layer.tiles_in(visible), layer.tiles_in(wanted)].concat() {
+            if !layer.tiles.contains_key(&at) {
+                layer.tiles.insert(at, layer.start(at, cx));
+            }
+        }
+    }
+    // Show the newest version that covers what's visible, stretched if its size is different.
+    if let Some(best) = layers.iter().rposition(|l| l.covers(visible)) {
+        layers.drain(..best);
+    }
+    let shown = &layers[0];
+    let mut pieces: Vec<Piece> = shown.pieces().collect();
+    if !shown.covers(visible) {
+        pieces.extend(layers[1..].iter().filter(|l| Arc::ptr_eq(&l.page, &shown.page)).flat_map(Layer::pieces));
+    }
+    Picture { pieces, failed: shown.tiles.values().any(|t| matches!(t, Tile::Failed)) }
+}
+
+impl Layer {
+    fn is(&self, page: &Arc<Page>, scale: f32) -> bool {
+        Arc::ptr_eq(&self.page, page) && self.scale == scale
+    }
+
+    fn is_busy(&self) -> bool {
+        self.tiles.values().any(|t| matches!(t, Tile::Waiting { .. }))
+    }
+
+    fn start(&self, at: (u32, u32), cx: &mut Context<Project>) -> Tile {
+        let (id, page, scale, part) = (self.id, self.page.clone(), self.scale, self.part(at));
+        let drawing = cx.background_spawn(async move {
+            let b = pdf_core::draw(&page, scale, Some(part)).ok()?;
+            let picture = image::RgbaImage::from_raw(b.width, b.height, b.bgra)?;
+            Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+        });
+        let drawing = cx.spawn(async move |project, cx| {
+            let image = drawing.await;
+            let _ = project.update(cx, |p, cx| {
+                p.rasters.finish(id, at, image);
+                cx.notify();
+            });
+        });
+        let patience = cx.spawn(async move |project, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = project.update(cx, |p, cx| {
+                p.rasters.finish(id, at, None);
+                cx.notify();
+            });
+        });
+        Tile::Waiting { _tasks: [drawing, patience] }
+    }
+
+    /// Width and height in pixels.
+    fn size(&self) -> (u32, u32) {
+        let (w, h) = self.page.size();
+        let pixels = |side: f64| ((side * self.scale as f64).round() as u32).max(1);
+        (pixels(w), pixels(h))
+    }
+
+    /// The tiles that cover an area given in points.
+    fn tiles_in(&self, area: Rect) -> Vec<(u32, u32)> {
+        let (w, h) = self.size();
+        let range = |from: f64, to: f64, side: u32| {
+            let tile = |v: f64| ((v * self.scale as f64 / TILE as f64).max(0.0) as u32).min((side - 1) / TILE);
+            tile(from)..=tile(to)
+        };
+        range(area.y0, area.y1, h).flat_map(|y| range(area.x0, area.x1, w).map(move |x| (x, y))).collect()
+    }
+
+    fn part(&self, (x, y): (u32, u32)) -> Part {
+        let ((w, h), x, y) = (self.size(), x * TILE, y * TILE);
+        Part { x, y, width: (w - x).min(TILE), height: (h - y).min(TILE) }
+    }
+
+    fn covers(&self, area: Rect) -> bool {
+        self.tiles_in(area).iter().all(|t| matches!(self.tiles.get(t), Some(Tile::Ready(_) | Tile::Failed)))
+    }
+
+    fn pieces(&self) -> impl Iterator<Item = Piece> {
+        self.tiles.iter().filter_map(|(&at, tile)| {
+            let Tile::Ready(image) = tile else { return None };
+            let (p, s) = (self.part(at), self.scale as f64);
+            let (x, y) = (p.x as f64 / s, p.y as f64 / s);
+            Some(Piece { area: Rect::new(x, y, x + p.width as f64 / s, y + p.height as f64 / s), image: image.clone() })
+        })
+    }
+}

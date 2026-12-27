@@ -1,0 +1,50 @@
+//! Colours and sizes. They follow the Mac's light or dark setting.
+
+use gpui::{App, Hsla, Pixels, Window, px, rgb};
+use gpui_component::Theme;
+
+pub const TOOLBAR: Pixels = px(52.);
+pub const SIDEBAR: Pixels = px(188.);
+
+pub struct Look {
+    /// Behind the pages.
+    pub desk: Hsla,
+    /// Behind the tools and the page list.
+    pub bar: Hsla,
+    pub line: Hsla,
+    pub text: Hsla,
+    pub faint: Hsla,
+    pub accent: Hsla,
+}
+
+impl Look {
+    pub fn of(cx: &App) -> Self {
+        let c = |light: u32, dark: u32| rgb(if Theme::global(cx).is_dark() { dark } else { light }).into();
+        Self {
+            desk: c(0xE3E5E9, 0x17181B),
+            bar: c(0xF6F6F8, 0x242529),
+            line: c(0xD6D8DD, 0x36383E),
+            text: c(0x1C1E22, 0xECEDEF),
+            faint: c(0x6A6F78, 0x989CA5),
+            accent: c(0x1668DC, 0x4B8DF8),
+        }
+    }
+}
+
+/// Matches the controls to the Mac's current setting and to the colours above.
+pub fn apply(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    let look = Look::of(cx);
+    Theme::update(cx, |theme| {
+        theme.font_size = px(14.);
+        theme.colors.primary = look.accent;
+        theme.colors.primary_hover = look.accent.opacity(0.9);
+        theme.colors.primary_active = look.accent.opacity(0.8);
+        theme.colors.primary_foreground = rgb(0xFFFFFF).into();
+        theme.colors.ring = look.accent;
+        theme.colors.background = look.bar;
+        theme.colors.foreground = look.text;
+        theme.colors.title_bar = look.bar;
+        theme.colors.title_bar_border = look.line;
+    });
+}

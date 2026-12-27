@@ -1,0 +1,276 @@
+//! The pages in the middle of the window, one below the other.
+
+use crate::{Project, look::Look, raster::Picture};
+use gpui::*;
+use pdf_core::{Page, PageId, kurbo};
+use std::sync::Arc;
+
+/// Space around the pages.
+const MARGIN: f32 = 28.;
+/// Space between two pages.
+const GAP: f32 = 20.;
+const SMALLEST: f32 = 0.1;
+const LARGEST: f32 = 8.;
+/// A page isn't shown larger than this until you zoom in.
+const LARGEST_FIT: f32 = 1.6;
+const STEPS: [f32; 14] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.8, 1., 1.25, 1.5, 2., 3., 4., 6., 8.];
+
+pub struct PageView {
+    project: Entity<Project>,
+    pub focus: FocusHandle,
+    /// Screen points per PDF point, or `None` to fit the window's width.
+    zoom: Option<f32>,
+    scroll: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    /// Pixels per screen point.
+    density: f32,
+}
+
+/// A page and where it is in the window.
+struct Spot {
+    page: Arc<Page>,
+    area: Bounds<Pixels>,
+}
+
+/// Everything needed to paint one page.
+struct Drawn {
+    area: Bounds<Pixels>,
+    picture: Picture,
+    zoom: f32,
+}
+
+impl PageView {
+    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        Self {
+            project,
+            focus: cx.focus_handle(),
+            zoom: None,
+            scroll: Point::default(),
+            bounds: Bounds::default(),
+            density: 2.,
+        }
+    }
+
+    pub fn zoom(&self, cx: &App) -> f32 {
+        self.zoom.unwrap_or_else(|| {
+            let widest = self.project.read(cx).document().pages.iter().map(|p| p.size().0).fold(1.0, f64::max);
+            let fit = (f32::from(self.bounds.size.width) - 2. * MARGIN) / widest as f32;
+            fit.clamp(SMALLEST, LARGEST_FIT)
+        })
+    }
+
+    /// Moves a position to the nearest pixel, so that pictures stay sharp.
+    fn snap(&self, v: f32) -> Pixels {
+        px((v * self.density).round() / self.density)
+    }
+
+    /// Where every page is at the current zoom, measured from the top left of all of them together.
+    fn layout(&self, cx: &App) -> (Vec<Spot>, Size<Pixels>) {
+        let (zoom, pages) = (self.zoom(cx), &self.project.read(cx).document().pages);
+        let side = |points: f64| self.snap(points as f32 * zoom);
+        let sizes: Vec<_> = pages.iter().map(|p| size(side(p.size().0), side(p.size().1))).collect();
+        let widest = sizes.iter().map(|s| f32::from(s.width)).fold(0., f32::max);
+        let mut y = MARGIN;
+        let spots = pages.iter().zip(sizes).map(|(page, size)| {
+            let x = MARGIN + (widest - f32::from(size.width)) / 2.;
+            let area = Bounds { origin: point(px(x), px(y)), size };
+            y += f32::from(size.height) + GAP;
+            Spot { page: page.clone(), area }
+        });
+        let spots = spots.collect();
+        (spots, size(px(widest + 2. * MARGIN), px(y - GAP + MARGIN)))
+    }
+
+    /// Where every page is in the window right now.
+    fn spots(&self, cx: &App) -> Vec<Spot> {
+        let (mut spots, all) = self.layout(cx);
+        let start = |view: Pixels, content: Pixels| f32::from((view - content) / 2.).max(0.);
+        let x = f32::from(self.bounds.origin.x - self.scroll.x) + start(self.bounds.size.width, all.width);
+        let y = f32::from(self.bounds.origin.y - self.scroll.y) + start(self.bounds.size.height, all.height);
+        for spot in &mut spots {
+            let o = spot.area.origin;
+            spot.area.origin = point(self.snap(x + f32::from(o.x)), self.snap(y + f32::from(o.y)));
+        }
+        spots
+    }
+
+    fn spot(&self, page: PageId, cx: &App) -> Option<Spot> {
+        self.spots(cx).into_iter().find(|s| s.page.id == page)
+    }
+
+    /// Where a page is in the window. It may be scrolled out of sight.
+    pub fn page_bounds(&self, page: PageId, cx: &App) -> Option<Bounds<Pixels>> {
+        self.spot(page, cx).map(|s| s.area)
+    }
+
+    /// The page at a position in the window, and that position in the PDF's own coordinates.
+    pub fn page_at(&self, at: Point<Pixels>, cx: &App) -> Option<(PageId, kurbo::Point)> {
+        let spot = self.spots(cx).into_iter().find(|s| s.area.contains(&at))?;
+        let (from, zoom) = (at - spot.area.origin, self.zoom(cx) as f64);
+        let on_page = kurbo::Point::new(f32::from(from.x) as f64 / zoom, f32::from(from.y) as f64 / zoom);
+        Some((spot.page.id, spot.page.to_view().inverse() * on_page))
+    }
+
+    /// Where a position on a page is in the window.
+    pub fn position_of(&self, page: PageId, at: kurbo::Point, cx: &App) -> Option<Point<Pixels>> {
+        let (spot, zoom) = (self.spot(page, cx)?, self.zoom(cx));
+        let on_page = spot.page.to_view() * at;
+        Some(spot.area.origin + point(px(on_page.x as f32 * zoom), px(on_page.y as f32 * zoom)))
+    }
+
+    fn keep_in_reach(&mut self, cx: &App) {
+        let all = self.layout(cx).1;
+        let limit = |view: Pixels, content: Pixels| (content - view).max(px(0.));
+        self.scroll.x = self.scroll.x.clamp(px(0.), limit(self.bounds.size.width, all.width));
+        self.scroll.y = self.scroll.y.clamp(px(0.), limit(self.bounds.size.height, all.height));
+    }
+
+    /// Zooms so that whatever is at `around` stays there.
+    pub fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, cx: &mut Context<Self>) {
+        let (before, old) = (self.spots(cx), self.zoom(cx));
+        let distance = |s: &Spot| {
+            let off = |at: Pixels, from: Pixels, to: Pixels| f32::from((from - at).max(at - to)).max(0.);
+            off(around.y, s.area.top(), s.area.bottom()) + off(around.x, s.area.left(), s.area.right())
+        };
+        let nearest = (0..before.len()).min_by(|&a, &b| distance(&before[a]).total_cmp(&distance(&before[b])));
+        self.zoom = Some(zoom.clamp(SMALLEST, LARGEST));
+        if let Some(n) = nearest {
+            let on_page = (around - before[n].area.origin) * (self.zoom(cx) / old);
+            let now = self.spots(cx)[n].area.origin + on_page;
+            self.scroll += now - around;
+        }
+        self.keep_in_reach(cx);
+        cx.notify();
+    }
+
+    /// Zooms to the next larger or smaller step around the middle of the view.
+    pub fn zoom_step(&mut self, larger: bool, cx: &mut Context<Self>) {
+        let now = self.zoom(cx);
+        let next = if larger { STEPS.into_iter().find(|s| *s > now * 1.01) } else { STEPS.into_iter().rfind(|s| *s < now * 0.99) };
+        if let Some(next) = next {
+            self.zoom_to(next, self.bounds.center(), cx);
+        }
+    }
+
+    pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        let around = self.bounds.center();
+        self.zoom = None;
+        let fit = self.zoom(cx);
+        self.zoom_to(fit, around, cx);
+        self.zoom = None;
+    }
+
+    /// Scrolls so that a page starts at the top.
+    pub fn show_page(&mut self, page: PageId, cx: &mut Context<Self>) {
+        if let Some(spot) = self.layout(cx).0.into_iter().find(|s| s.page.id == page) {
+            self.scroll.y = spot.area.origin.y - px(MARGIN);
+            self.keep_in_reach(cx);
+            cx.notify();
+        }
+    }
+
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        if event.modifiers.platform {
+            self.zoom_to(self.zoom(cx) * (f32::from(delta.y) * 0.006).exp(), event.position, cx);
+        } else {
+            self.scroll -= delta;
+            self.keep_in_reach(cx);
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    fn pinched(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_to(self.zoom(cx) * (1. + event.delta), event.position, cx);
+    }
+
+    /// Works out what to paint, and asks for the pictures that are missing.
+    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Vec<Drawn> {
+        self.bounds = bounds;
+        self.density = window.scale_factor();
+        self.keep_in_reach(cx);
+        let zoom = self.zoom(cx);
+        // Also draw half a screen above and below, so that scrolling shows finished pages.
+        let ahead = bounds.dilate_y(bounds.size.height / 2.);
+        let near: Vec<Spot> = self.spots(cx).into_iter().filter(|s| s.area.intersects(&ahead)).collect();
+        self.project.update(cx, |project, cx| {
+            project.rasters.keep_only(&near.iter().map(|s| s.page.id).collect::<Vec<_>>());
+            let drawn = near.iter().map(|spot| {
+                let on_page = |part: Bounds<Pixels>| {
+                    let part = part.intersect(&spot.area);
+                    let from = part.origin - spot.area.origin;
+                    let points = |v: Pixels| f32::from(v) as f64 / zoom as f64;
+                    kurbo::Rect::new(points(from.x), points(from.y), points(from.x + part.size.width), points(from.y + part.size.height))
+                };
+                let scale = zoom * self.density;
+                let picture = project.rasters.page(&spot.page, scale, on_page(bounds), on_page(ahead), cx);
+                Drawn { area: spot.area, picture, zoom }
+            });
+            drawn.collect()
+        })
+    }
+}
+
+/// `Bounds::dilate` grows all sides. Pages only scroll up and down.
+trait DilateY {
+    fn dilate_y(&self, by: Pixels) -> Self;
+}
+
+impl DilateY for Bounds<Pixels> {
+    fn dilate_y(&self, by: Pixels) -> Self {
+        Self { origin: self.origin - point(px(0.), by), size: size(self.size.width, self.size.height + by * 2.) }
+    }
+}
+
+fn paint(bounds: Bounds<Pixels>, pages: Vec<Drawn>, window: &mut Window, cx: &mut App) {
+    window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
+        window.paint_quad(fill(bounds, Look::of(cx).desk));
+        for page in pages {
+            let shadow = BoxShadow {
+                color: hsla(0., 0., 0., 0.22),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+                inset: false,
+            };
+            window.paint_drop_shadows(page.area, Corners::default(), &[shadow]);
+            window.paint_quad(fill(page.area, white()));
+            for piece in page.picture.pieces {
+                let at = |v: f64| px(v as f32 * page.zoom);
+                let area = Bounds {
+                    origin: page.area.origin + point(at(piece.area.x0), at(piece.area.y0)),
+                    size: size(at(piece.area.width()), at(piece.area.height())),
+                };
+                let _ = window.paint_image(page.area, area, Corners::default(), piece.image, 0, false);
+            }
+            if page.picture.failed {
+                let text = SharedString::from("This page can't be drawn.");
+                let run = TextRun { len: text.len(), font: window.text_style().font(), color: black(), ..Default::default() };
+                let line = window.text_system().shape_line(text, px(14.), &[run], None);
+                let at = page.area.origin + point((page.area.size.width - line.width) / 2., px(40.));
+                let _ = line.paint(at, px(20.), TextAlign::Left, None, window, cx);
+            }
+        }
+    });
+}
+
+impl Render for PageView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        div()
+            .size_full()
+            .key_context("Pages")
+            .track_focus(&self.focus)
+            .on_scroll(cx.listener(Self::scrolled))
+            .on_pinch(cx.listener(Self::pinched))
+            .child(
+                canvas(
+                    move |bounds, window, cx| this.update(cx, |view, cx| view.prepare(bounds, window, cx)),
+                    |bounds, pages, window, cx| paint(bounds, pages, window, cx),
+                )
+                .size_full(),
+            )
+    }
+}
