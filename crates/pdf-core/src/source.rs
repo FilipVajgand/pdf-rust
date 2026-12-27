@@ -24,8 +24,8 @@ pub struct Source {
     pub doc: Document,
     pub pdf: Pdf,
     pub page_ids: Vec<ObjectId>,
-    /// It took a password to open.
-    pub had_password: bool,
+    /// What it took to open it.
+    pub password: Option<String>,
     /// The author marked the file as not to be changed.
     pub restricted: bool,
     /// The file has a digital signature.
@@ -125,7 +125,8 @@ impl Source {
         let texts = page_ids.iter().map(|_| OnceLock::new()).collect();
         let boxes = page_ids.iter().map(|_| OnceLock::new()).collect();
         let (name, path, shared_lists) = (name.into(), None, OnceLock::new());
-        Ok(Self { name, path, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts, boxes, shared_lists })
+        let password = password.filter(|_| had_password).map(Into::into);
+        Ok(Self { name, path, bytes, doc, pdf, page_ids, password, restricted, signed, texts, boxes, shared_lists })
     }
 }
 

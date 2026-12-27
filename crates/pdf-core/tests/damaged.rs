@@ -296,7 +296,7 @@ fn damaged_pictures_get_smaller_without_a_crash() {
         let plain = to_bytes(&document).unwrap();
         step("shrink");
         let shrink = [Shrink::Light, Shrink::Medium, Shrink::Strong][dice.roll(3)];
-        let smaller = to_bytes_with(&document, &SaveOptions { shrink }).unwrap();
+        let smaller = to_bytes_with(&document, &SaveOptions { shrink, ..Default::default() }).unwrap();
         assert!(smaller.len() <= plain.len() + 8, "{} instead of {}", smaller.len(), plain.len());
         step("compare");
         let look = |bytes: Vec<u8>| {

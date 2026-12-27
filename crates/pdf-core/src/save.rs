@@ -13,13 +13,17 @@ use crate::{
     shrink::shrink,
 };
 use copy::{Copier, Scope};
-use lopdf::{Dictionary, Object, StringFormat, dictionary};
+use lopdf::{
+    Dictionary, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat, dictionary,
+    encryption::crypt_filters::{Aes256CryptFilter, CryptFilter},
+};
 use std::{
     collections::BTreeMap,
     fmt, fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::Write,
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +32,8 @@ pub enum SaveError {
     Empty,
     /// The file couldn't be written.
     Write(String),
+    /// The format doesn't allow this password.
+    Password,
     Edit(EditError),
 }
 
@@ -36,6 +42,9 @@ impl fmt::Display for SaveError {
         match self {
             Self::Empty => f.write_str("There are no pages to save."),
             Self::Write(why) => write!(f, "The file couldn't be saved ({why})."),
+            Self::Password => {
+                f.write_str("PDF files can't have this password. It's too long, or it has a rare character.")
+            }
             Self::Edit(e) => e.fmt(f),
         }
     }
@@ -50,9 +59,18 @@ impl From<std::io::Error> for SaveError {
 }
 
 /// What a file should be like.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SaveOptions {
     pub shrink: Shrink,
+    /// Nobody can open the file without it.
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for SaveOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let password = self.password.as_ref().map(|_| "***");
+        f.debug_struct("SaveOptions").field("shrink", &self.shrink).field("password", &password).finish()
+    }
 }
 
 /// Builds the finished PDF. Nothing of removed pages or replaced text goes in.
@@ -62,11 +80,64 @@ pub fn to_bytes(document: &Document) -> Result<Vec<u8>, SaveError> {
 
 /// The same, with some wishes.
 pub fn to_bytes_with(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, SaveError> {
-    let mut file = build(document)?;
-    if let Some(goal) = options.shrink.goal() {
-        shrink(&mut file, &goal)?;
+    let mut file = build_with(document, options.shrink)?;
+    if let Some(password) = options.password.as_deref().filter(|password| !password.is_empty()) {
+        lock(&mut file, password)?;
     }
     write(&mut file)
+}
+
+/// How many bytes the file would have, without and with a password.
+pub fn sizes(document: &Document, shrink: Shrink) -> Result<[usize; 2], SaveError> {
+    let mut file = build_with(document, shrink)?;
+    let plain = write(&mut file)?.len();
+    // They all make the same difference.
+    lock(&mut file, "password")?;
+    Ok([plain, write(&mut file)?.len()])
+}
+
+fn build_with(document: &Document, how: Shrink) -> Result<lopdf::Document, SaveError> {
+    let mut file = build(document)?;
+    if let Some(goal) = how.goal() {
+        shrink(&mut file, &goal)?;
+    }
+    Ok(file)
+}
+
+/// Whether PDF files can have this password.
+pub fn is_password(text: &str) -> bool {
+    !text.is_empty() && scramble(&mut lopdf::Document::new(), text).is_ok()
+}
+
+fn lock(file: &mut lopdf::Document, password: &str) -> Result<(), SaveError> {
+    // Files say that they use this, because it's newer than PDF 1.7.
+    let adobe = dictionary! { "BaseVersion" => "1.7", "ExtensionLevel" => 8 };
+    let catalog = file.catalog_mut().map_err(|e| SaveError::Write(e.to_string()))?;
+    catalog.set("Extensions", dictionary! { "ADBE" => adobe });
+    scramble(file, password)
+}
+
+/// Makes everything in a file unreadable without the password.
+fn scramble(file: &mut lopdf::Document, password: &str) -> Result<(), SaveError> {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|e| SaveError::Write(e.to_string()))?;
+    let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+    let name = b"StdCF".to_vec();
+    let aes = EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(name.clone(), filter)]),
+        file_encryption_key: &key,
+        stream_filter: name.clone(),
+        string_filter: name,
+        // Whoever can open the file may also change it.
+        owner_password: password,
+        user_password: password,
+        permissions: Permissions::all(),
+    };
+    let state = EncryptionState::try_from(aes).map_err(|_| SaveError::Password)?;
+    file.encrypt(&state).map_err(|e| SaveError::Write(e.to_string()))?;
+    // Programs only look at the first 127 bytes of a password, so a longer one would never fit.
+    file.authenticate_user_password(password).map_err(|_| SaveError::Password)
 }
 
 pub(crate) fn write(file: &mut lopdf::Document) -> Result<Vec<u8>, SaveError> {

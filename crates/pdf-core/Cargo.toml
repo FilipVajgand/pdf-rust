@@ -10,6 +10,7 @@ hayro.workspace = true
 hayro-font.workspace = true
 lopdf.workspace = true
 fontdb.workspace = true
+getrandom.workspace = true
 harfrust.workspace = true
 image.workspace = true
 jpeg-encoder.workspace = true

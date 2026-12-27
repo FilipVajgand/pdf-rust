@@ -11,6 +11,7 @@ actions!(
         Save,
         SaveAs,
         SaveSmaller,
+        SaveLocked,
         SaveSelectedPages,
         CloseWindow,
         Undo,
@@ -115,6 +116,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Save", Save),
             MenuItem::action("Save As…", SaveAs),
             MenuItem::action("Save Smaller File…", SaveSmaller),
+            MenuItem::action("Save with Password…", SaveLocked),
             MenuItem::action("Save Selected Pages As…", SaveSelectedPages),
         ]),
         Menu::new("Edit").items([

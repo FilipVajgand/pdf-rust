@@ -6,6 +6,7 @@ use crate::{
     dialogs::{self, ask, file_name, tell},
     look::{Look, SIDEBAR, TOOLBAR},
     mac,
+    save_how::{self, Start},
 };
 use futures::{FutureExt, future::Shared};
 use gpui::*;
@@ -13,7 +14,7 @@ use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
 };
 use pdf_core::{
-    Document, Item, OpenError, PageId, Picture, SaveOptions, Source, kurbo::Point, to_bytes_with, write_file,
+    Document, Item, OpenError, PageId, Picture, SaveOptions, Shrink, Source, kurbo::Point, to_bytes_with, write_file,
 };
 use std::{
     collections::HashSet,
@@ -39,16 +40,19 @@ pub struct Workspace {
     pub asking_how: WeakEntity<SaveHow>,
     /// The save that's running, if any.
     saving: Option<Shared<Task<()>>>,
-    /// It was said that saved copies don't ask for a password.
-    knows_about_password: bool,
 }
 
-/// What Save means this time.
-pub(crate) enum Saving {
-    /// The same file as before, saved in the same way. A new one if there's none yet.
+/// What to save.
+#[derive(Clone, Copy, PartialEq)]
+enum Saving {
+    /// The same file as before, in the same way. A new one if there's none yet.
     Again,
-    /// A new file.
-    As(SaveOptions),
+    /// A new file with everything as it is.
+    Copy,
+    /// A new file with smaller pictures.
+    Smaller,
+    /// A new file with a password.
+    Locked,
 }
 
 /// Screenshots of the Mac's sharp displays are as large on the page as on the screen.
@@ -99,7 +103,6 @@ impl Workspace {
                 is_signing: false,
                 asking_how: WeakEntity::new_invalid(),
                 saving: None,
-                knows_about_password: false,
             }
         });
         let this = workspace.downgrade();
@@ -201,38 +204,42 @@ impl Workspace {
     // Saving
 
     /// Saves the document. Asks for a place if there's none yet. The task says whether it was saved.
-    pub(crate) fn save(&mut self, what: Saving, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    fn save(&mut self, what: Saving, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         cx.spawn_in(window, async move |this, cx| {
             let known = this.update(cx, |w, cx| {
                 let project = w.project.read(cx);
-                let (path, how) = match what {
-                    Saving::Again => (project.path().map(Path::to_path_buf), project.how().clone()),
-                    Saving::As(how) => (None, how),
-                };
-                let name = project.suggested_name(&how);
-                (!project.document().pages.is_empty()).then(|| (path, how, project.folder(), name))
+                let path = project.path().filter(|_| what == Saving::Again).map(Path::to_path_buf);
+                let document = project.document().clone();
+                let last = (project.how().clone(), project.new_password());
+                (!document.pages.is_empty()).then_some((path, document, last))
             });
-            let Ok(Some((known, how, folder, name))) = known else { return false };
-            if !may_drop_password(&this, cx).await {
-                return false;
-            }
-            let path = match known {
+            let Ok(Some((path, document, (last, new_password)))) = known else { return false };
+            let how = how_to_save(&this, what, path.is_some(), document, last, new_password, cx).await;
+            let Some(how) = how else { return false };
+            let path = match path {
                 Some(path) => path,
-                None => match dialogs::save_where(&folder, &name, cx).await {
-                    Some(path) => path,
-                    None => return false,
-                },
+                None => {
+                    let suggested = this.update(cx, |w, cx| {
+                        let project = w.project.read(cx);
+                        (project.folder(), project.suggested_name(&how))
+                    });
+                    let Ok((folder, name)) = suggested else { return false };
+                    match dialogs::save_where(&folder, &name, cx).await {
+                        Some(path) => path,
+                        None => return false,
+                    }
+                }
             };
             let Ok((document, at)) = this.update(cx, |w, cx| w.project.update(cx, |p, _| p.to_save())) else {
                 return false;
             };
-            let writing = write(document, how.clone(), path.clone(), cx);
+            let writing = write(document.clone(), how.clone(), path.clone(), cx);
             // Closing the window waits for this.
             let (done, wait) = futures::channel::oneshot::channel::<()>();
             let _ = this.update(cx, |w, cx| w.saving = Some(cx.background_spawn(async { _ = wait.await }).shared()));
             let is_saved = writing.await;
             if is_saved {
-                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(at, path, how, cx)));
+                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(&document, at, path, how, cx)));
             }
             drop(done);
             is_saved
@@ -248,9 +255,11 @@ impl Workspace {
         let document = project.document().only(project.selected());
         let (folder, name) = (project.folder(), project.suggested_name_for_selected());
         cx.spawn_in(window, async move |this, cx| {
-            if may_drop_password(&this, cx).await
+            let password = document.pages.iter().find_map(|page| page.source.password.clone());
+            let last = SaveOptions::default();
+            if let Some(how) = how_to_save(&this, Saving::Copy, false, document.clone(), last, password, cx).await
                 && let Some(path) = dialogs::save_where(&folder, &name, cx).await
-                && write(document, SaveOptions::default(), path.clone(), cx).await
+                && write(document, how, path.clone(), cx).await
             {
                 // Nothing else in the window changes, so say it.
                 let text = SharedString::from(format!("Saved “{}”", file_name(&path)));
@@ -365,7 +374,9 @@ impl Workspace {
         let save = Button::new("save").primary().small().label(label).disabled(is_off);
         let save = save.on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
         let more = DropdownButton::new("save-more").primary().small().button(save).dropdown_menu(|menu, _, _| {
-            menu.menu("Save as…", Box::new(SaveAs)).menu("Smaller file…", Box::new(SaveSmaller))
+            menu.menu("Save as…", Box::new(SaveAs))
+                .menu("Smaller file…", Box::new(SaveSmaller))
+                .menu("With a password…", Box::new(SaveLocked))
         });
         TitleBar::new().h(TOOLBAR).pl(LEFT).child(
             div()
@@ -436,10 +447,9 @@ impl Render for Workspace {
             .text_color(Look::of(cx).text)
             .on_action(cx.listener(|w, _: &AddPdf, window, cx| w.choose_files(window, cx)))
             .on_action(cx.listener(|w, _: &Save, window, cx| w.save(Saving::Again, window, cx).detach()))
-            .on_action(cx.listener(|w, _: &SaveAs, window, cx| {
-                w.save(Saving::As(SaveOptions::default()), window, cx).detach();
-            }))
-            .on_action(cx.listener(|w, _: &SaveSmaller, window, cx| w.save_smaller(window, cx)))
+            .on_action(cx.listener(|w, _: &SaveAs, window, cx| w.save(Saving::Copy, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &SaveSmaller, window, cx| w.save(Saving::Smaller, window, cx).detach()))
+            .on_action(cx.listener(|w, _: &SaveLocked, window, cx| w.save(Saving::Locked, window, cx).detach()))
             .on_action(cx.listener(|w, _: &SaveSelectedPages, window, cx| w.save_selected(window, cx)))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
                 if w.close_or_ask(window, cx) {
@@ -631,20 +641,39 @@ pub async fn say_refused(files: &[(PathBuf, String)], cx: &mut AsyncWindowContex
     tell(PromptLevel::Warning, &title, &detail, cx).await;
 }
 
-/// Says once that a copy of a file with a password doesn't have one.
-async fn may_drop_password(this: &WeakEntity<Workspace>, cx: &mut AsyncWindowContext) -> bool {
-    let is_news = this.update(cx, |w, cx| {
-        let pages = &w.project.read(cx).document().pages;
-        !w.knows_about_password && pages.iter().any(|p| p.source.had_password)
-    });
-    if !matches!(is_news, Ok(true)) {
-        return is_news.is_ok();
+/// How to save a document: like the last time, unless there's something to ask. `None` if you'd rather not.
+async fn how_to_save(
+    this: &WeakEntity<Workspace>,
+    what: Saving,
+    is_known: bool,
+    document: Document,
+    last: SaveOptions,
+    new_password: Option<String>,
+    cx: &mut AsyncWindowContext,
+) -> Option<SaveOptions> {
+    let had_password = document.pages.iter().find_map(|page| page.source.password.clone());
+    let password = last.password.clone().or(new_password.clone());
+    let must_ask = match what {
+        Saving::Again if is_known => new_password.is_some(),
+        Saving::Again | Saving::Copy => had_password.is_some() || password.is_some(),
+        Saving::Smaller | Saving::Locked => true,
+    };
+    let shrink = match what {
+        Saving::Copy => Shrink::None,
+        Saving::Smaller if last.shrink == Shrink::None => Shrink::Medium,
+        _ => last.shrink,
+    };
+    if !must_ask {
+        return Some(SaveOptions { shrink, password });
     }
-    let answers = [PromptButton::ok("Save"), PromptButton::cancel("Cancel")];
-    let text = "The saved copy won't ask for a password.";
-    let go_on = ask(PromptLevel::Info, text, "", &answers, cx).await == Some(0);
-    let _ = this.update(cx, |w, _| w.knows_about_password = go_on);
-    go_on
+    let start = Start {
+        shrink,
+        is_locked: password.is_some() || what == Saving::Locked,
+        password: password.or(had_password),
+        is_typing: what == Saving::Locked,
+        button: if is_known { "Save" } else { "Save as…" },
+    };
+    save_how::ask(this, document, start, cx).await
 }
 
 /// Writes a file in the background. Says so if that fails.

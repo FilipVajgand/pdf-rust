@@ -6,7 +6,7 @@ use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, SaveOptions, S
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 pub enum ProjectEvent {
@@ -30,6 +30,8 @@ pub struct Project {
     path: Option<PathBuf>,
     /// How it was saved there.
     how: SaveOptions,
+    /// The files with a password that were in it then. You've decided whether to keep it.
+    decided: Vec<Weak<Source>>,
     /// The number of the last step that was asked for.
     last_step: u64,
     /// Fonts that took the place of others, once you know about it.
@@ -269,15 +271,30 @@ impl Project {
         &self.how
     }
 
+    /// The password of a page that came in after you decided about passwords.
+    pub fn new_password(&self) -> Option<String> {
+        let is_new = |source: &&Arc<Source>| !self.decided.iter().any(|known| known.as_ptr() == Arc::as_ptr(source));
+        self.document().pages.iter().map(|page| &page.source).filter(is_new).find_map(|source| source.password.clone())
+    }
+
     /// The document as it is now, and what to give [`Self::saved`] once it's written.
     pub fn to_save(&mut self) -> (Document, Checkpoint) {
         let at = self.history.checkpoint();
         (self.document().clone(), at)
     }
 
-    pub fn saved(&mut self, at: Checkpoint, path: PathBuf, how: SaveOptions, cx: &mut Context<Self>) {
+    pub fn saved(
+        &mut self,
+        document: &Document,
+        at: Checkpoint,
+        path: PathBuf,
+        how: SaveOptions,
+        cx: &mut Context<Self>,
+    ) {
         self.history.mark_saved(at);
         (self.path, self.how) = (Some(path), how);
+        let locked = document.pages.iter().map(|page| &page.source).filter(|source| source.password.is_some());
+        self.decided = locked.map(Arc::downgrade).collect();
         cx.notify();
     }
 

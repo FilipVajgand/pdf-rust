@@ -2,7 +2,7 @@ mod common;
 
 use common::{BLACK, PdfBuilder, WHITE, bytes, for_each_real_file, open, pixel, poppler_text, simple, text_page};
 use lopdf::{Dictionary, Object, ObjectId, Stream, StringFormat, dictionary};
-use pdf_core::{Document, Edit, PageFonts, Source, draw, save, to_bytes};
+use pdf_core::{Document, Edit, PageFonts, SaveOptions, Source, draw, save, to_bytes, to_bytes_with};
 use std::{collections::HashSet, path::PathBuf};
 
 fn text(s: &str) -> Object {
@@ -356,6 +356,26 @@ fn rotation_and_inherited_settings_are_saved() {
     let after = draw(&open(to_bytes(&d).unwrap()).pages[0], 1.0, None).unwrap();
     assert_eq!((after.width, after.height), (792, 612));
     assert!(before.bgra == after.bgra && before.bgra.contains(&0));
+}
+
+#[test]
+fn newer_files_stay_newer() {
+    let file = |version: &&str| {
+        let (mut doc, _) = PdfBuilder::new().page(100.0, 100.0, "").finish();
+        doc.version = version.to_string();
+        common::bytes(doc)
+    };
+    // There's no version 9.9, so that file is only damaged.
+    let cases: [(&[&str], &str); 5] =
+        [(&["1.4"], "1.7"), (&["1.4", "2.0"], "2.0"), (&["2.0", "1.3"], "2.0"), (&["9.9"], "1.7"), (&["17"], "1.7")];
+    for (versions, wanted) in cases {
+        let files: Vec<_> = versions.iter().map(file).collect();
+        let d = join(&files.iter().map(|f| &f[..]).collect::<Vec<_>>());
+        assert_eq!(saved(&d).version, wanted, "{versions:?}");
+        let how = SaveOptions { password: Some("open me".into()), ..Default::default() };
+        let locked = lopdf::Document::load_mem(&to_bytes_with(&d, &how).unwrap()).unwrap();
+        assert_eq!(locked.version, wanted, "{versions:?} with a password");
+    }
 }
 
 #[test]

@@ -6,13 +6,13 @@ use common::{Dice, PdfBuilder, open};
 use image::{ExtendedColorType, RgbImage, codecs::jpeg::JpegEncoder};
 use lopdf::{Dictionary, Object, Stream, dictionary};
 use pdf_core::{
-    Bitmap, Document, Edit, Item, Picture, SaveOptions, Shrink, draw, kurbo::Rect, to_bytes, to_bytes_with,
+    Bitmap, Document, Edit, Item, Picture, SaveOptions, Shrink, draw, kurbo::Rect, sizes, to_bytes, to_bytes_with,
 };
 
 const LEVELS: [Shrink; 3] = [Shrink::Light, Shrink::Medium, Shrink::Strong];
 
 fn shrunk(d: &Document, shrink: Shrink) -> Vec<u8> {
-    let file = to_bytes_with(d, &SaveOptions { shrink }).unwrap();
+    let file = to_bytes_with(d, &SaveOptions { shrink, ..Default::default() }).unwrap();
     // Some programs insist on what's written about each part.
     for part in lopdf::Document::load_mem(&file).unwrap().objects.values().filter_map(|o| o.as_stream().ok()) {
         assert_eq!(part.dict.get(b"Length").unwrap().as_i64().ok(), Some(part.content.len() as i64), "{:?}", part.dict);
@@ -111,6 +111,7 @@ fn photo_page_shrinks() {
         assert_eq!(open(file.clone()).pages.len(), 1);
         assert!(file.len() * 10 < last * 7, "{level:?}: {} after {last}", file.len());
         last = file.len();
+        assert_eq!(sizes(&d, level).unwrap()[0], last, "{level:?}");
         let [picture] = &pictures(&file)[..] else { panic!("one picture") };
         assert_eq!((size(picture), filter(picture)), (wanted, "DCTDecode".into()), "{level:?}");
         // The part of a JPEG that says how finely it stores the first of its three colours.

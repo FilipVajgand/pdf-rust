@@ -72,8 +72,8 @@ impl<'a> Copier<'a> {
                 sources.push(Original::new(&page.source.doc));
                 sources.len() - 1
             });
-            if page.source.doc.version > out.version {
-                out.version = page.source.doc.version.clone();
+            if page.source.doc.version == "2.0" {
+                out.version = "2.0".into();
             }
             let id = out.new_object_id();
             let placed = sources[source].placed.entry(page.source.page_ids[page.index]).or_default();

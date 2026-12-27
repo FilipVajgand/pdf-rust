@@ -24,7 +24,7 @@ fn opens_and_counts_pages() {
     assert_eq!(s.name, "ticket.pdf");
     assert_eq!(s.page_ids.len(), 3);
     assert_eq!(s.pdf.pages().len(), 3);
-    assert!(!s.had_password && !s.restricted && !s.signed);
+    assert!(s.password.is_none() && !s.restricted && !s.signed);
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn asks_for_password() {
     assert!(matches!(open(Some("nope")), Err(OpenError::WrongPassword)));
     for right in ["user", "owner"] {
         let s = open(Some(right)).unwrap();
-        assert!(s.had_password, "{right}");
+        assert_eq!(s.password.as_deref(), Some(right));
         assert_eq!(s.page_ids.len(), 1);
     }
 }
@@ -44,7 +44,7 @@ fn asks_for_password() {
 fn notices_restricted_files() {
     let no_changes = Permissions::PRINTABLE | Permissions::COPYABLE;
     let s = Source::from_bytes("a.pdf", locked("owner", "", no_changes), None).unwrap();
-    assert!(s.restricted && !s.had_password);
+    assert!(s.restricted && s.password.is_none());
     let s = Source::from_bytes("a.pdf", locked("owner", "", Permissions::all()), None).unwrap();
     assert!(!s.restricted);
     // Whoever knows the owner password may change the file.
@@ -120,7 +120,7 @@ fn a_damaged_file_with_a_password_opens() {
         for damaged in [shifted(&file, "2 0 obj", b"%moved\n"), shifted(&file, "endstream", b" "), without_start] {
             let open = |password| Source::from_bytes("a.pdf", damaged.clone(), password);
             let source = open(password).unwrap();
-            assert_eq!(source.had_password, password.is_some());
+            assert_eq!(source.password.as_deref(), password);
             assert_saved_as_shown(source, &d);
             if password.is_some() {
                 assert_eq!(open(None).err(), Some(OpenError::NeedsPassword));
@@ -236,7 +236,7 @@ fn decrypted_bytes_open_without_password() {
     let file = locked("owner", "user", Permissions::all());
     let s = Source::from_bytes("a.pdf", file, Some("user")).unwrap();
     let again = Source::from_bytes("b.pdf", s.bytes.to_vec(), None).unwrap();
-    assert!(!again.had_password && !again.restricted);
+    assert!(again.password.is_none() && !again.restricted);
     let page = again.doc.get_page_content(again.page_ids[0]);
     assert!(String::from_utf8_lossy(&page).contains("(Secret) Tj"));
 }

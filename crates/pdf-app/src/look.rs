@@ -21,6 +21,8 @@ pub struct Look {
     pub accent: Hsla,
     /// Something is in the way.
     pub warning: Hsla,
+    /// The same for words, which need more contrast.
+    pub warning_text: Hsla,
 }
 
 impl Look {
@@ -35,6 +37,7 @@ impl Look {
             faint: c(0x6A6F78, 0x989CA5),
             accent: c(0x1668DC, 0x4B8DF8),
             warning: c(0xD98A00, 0xD98A00),
+            warning_text: c(0x9A5B00, 0xD98A00),
         }
     }
 }

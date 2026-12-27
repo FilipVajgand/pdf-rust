@@ -5,8 +5,9 @@
 pub mod pdf;
 
 use gpui::*;
+use gpui_component::WindowExt;
 use pdf::PdfBuilder;
-use pdf_app::{Notice, PageView, Project, TextEditor, Workspace};
+use pdf_app::{Notice, PageView, Project, SaveHow, TextEditor, Workspace};
 use pdf_core::{Edit, Item, PageId, PageText, Source, TextBox, kurbo};
 use std::{path::PathBuf, sync::Arc};
 
@@ -261,9 +262,16 @@ impl Screen {
     /// Presses shortcuts such as "cmd-z", separated by spaces.
     pub fn keys(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
-            let key = Keystroke::parse(key).expect("a valid shortcut");
+            let keystroke = Keystroke::parse(key).expect("a valid shortcut");
+            let key = keystroke.clone();
             self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.settle();
+            // Boxes and buttons react when the key comes up again. The Mac doesn't tell with ⌘ held down.
+            if !keystroke.modifiers.platform {
+                let up = KeyUpEvent { keystroke }.to_platform_input();
+                let _ = self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(up, cx));
+                self.settle();
+            }
         }
     }
 
@@ -427,6 +435,18 @@ impl Screen {
         let workspace = self.workspace.clone();
         self.cx.update_window(self.window, |_, window, cx| workspace.update(cx, |w, cx| f(w, window, cx))).unwrap();
         self.settle();
+    }
+
+    /// What the dialog about saving shows, if it's there.
+    pub fn how<R>(&mut self, f: impl FnOnce(&SaveHow, &App) -> R) -> Option<R> {
+        let mut found = None;
+        self.workspace_update(|w, _, cx| found = w.asking_how.upgrade().map(|how| f(how.read(cx), cx)));
+        found
+    }
+
+    /// Whether a dialog is open, even one that the app has forgotten about.
+    pub fn has_dialog(&mut self) -> bool {
+        self.cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).unwrap()
     }
 
     /// Does what a menu item does.

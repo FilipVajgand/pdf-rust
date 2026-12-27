@@ -227,12 +227,6 @@ fn a_password_is_asked_until_it_fits() {
     s.keys("enter");
     s.wait(1.);
     assert_eq!(s.order(), "secret1");
-    // The saved copy has no password, and the app says so first.
-    s.save_to(Some(secret.with_file_name("open.pdf")));
-    s.keys("cmd-s");
-    assert_eq!(s.question().unwrap(), "The saved copy won't ask for a password.");
-    s.answer("Save");
-    assert!(!Source::open(&secret.with_file_name("open.pdf"), None).unwrap().had_password);
 }
 
 #[test]

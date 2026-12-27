@@ -9,7 +9,7 @@ use common::{
 use gpui::*;
 use image::{ExtendedColorType, RgbImage, codecs::jpeg::JpegEncoder};
 use lopdf::{Dictionary, Object, Stream, dictionary};
-use pdf_app::{SaveHow, SaveSmaller};
+use pdf_app::{SaveLocked, SaveSmaller};
 use pdf_core::{SaveOptions, Shrink, to_bytes_with};
 use std::{
     path::{Path, PathBuf},
@@ -46,16 +46,14 @@ fn width(path: &Path) -> i64 {
     doc.objects.values().find_map(|o| width(&o.as_stream().ok()?.dict)).unwrap()
 }
 
-/// What the dialog shows, if it's there.
-fn dialog<R>(s: &mut Screen, f: impl FnOnce(&SaveHow) -> R) -> Option<R> {
-    let mut found = None;
-    s.workspace_update(|w, _, cx| found = w.asking_how.upgrade().map(|how| f(how.read(cx))));
-    found
-}
-
 fn open_dialog(s: &mut Screen) {
     s.act(SaveSmaller);
     s.wait(1.);
+}
+
+/// What's chosen in the dialog, if it's there.
+fn level(s: &mut Screen) -> Option<Shrink> {
+    s.how(|d, cx| d.chosen(cx)).flatten().map(|how| how.shrink)
 }
 
 #[test]
@@ -63,10 +61,11 @@ fn sizes_are_shown_first() {
     let mut s = Screen::new(&[photo_page("ticket.pdf")]);
     open_dialog(&mut s);
     let document = s.project(|p, _| p.document().clone());
-    let sizes = LEVELS.map(|shrink| Some(to_bytes_with(&document, &SaveOptions { shrink }).unwrap().len()));
-    assert_eq!(dialog(&mut s, |d| d.sizes()), Some(sizes));
+    let sizes = LEVELS
+        .map(|shrink| Some(to_bytes_with(&document, &SaveOptions { shrink, ..Default::default() }).unwrap().len()));
+    assert_eq!(s.how(|d, _| d.sizes()), Some(sizes));
     // You asked for a smaller file, so that's what you get if you don't choose anything else.
-    assert_eq!(dialog(&mut s, |d| d.chosen().shrink), Some(Shrink::Medium));
+    assert_eq!(level(&mut s), Some(Shrink::Medium));
     s.shot("smaller");
     s.dark();
     s.shot("smaller-dark");
@@ -79,9 +78,11 @@ fn a_smaller_file_stays_small() {
     let small = ticket.with_file_name("small.pdf");
     let suggested = s.save_to(Some(small.clone()));
     open_dialog(&mut s);
-    s.keys("down up up up up down down down enter");
+    s.keys("up");
+    assert_eq!(level(&mut s), Some(Shrink::Light));
+    s.keys("up up down down down down enter");
     s.wait(1.);
-    assert_eq!(dialog(&mut s, |_| ()), None);
+    assert_eq!(s.how(|_, _| ()), None);
     assert_eq!(suggested.borrow().as_deref(), Some(&*ticket.with_file_name("ticket (smaller).pdf")));
     assert_eq!(width(&small), 192);
     assert!(s.project(|p, _| p.is_saved()));
@@ -92,7 +93,15 @@ fn a_smaller_file_stays_small() {
     assert_eq!(s.question(), None);
     // The next time, it starts with the last choice.
     open_dialog(&mut s);
-    assert_eq!(dialog(&mut s, |d| d.chosen().shrink), Some(Shrink::Strong));
+    assert_eq!(level(&mut s), Some(Shrink::Strong));
+    s.keys("escape");
+    s.wait(1.);
+    s.act(SaveLocked);
+    s.wait(1.);
+    assert_eq!(s.how(|d, _| d.sizes()[3]).flatten().map(|size| size < 10_000), Some(true));
+    s.type_text("a");
+    s.keys("tab a");
+    assert_eq!(level(&mut s), Some(Shrink::Strong));
     s.keys("escape");
     s.wait(1.);
     // But a plain copy has everything.
@@ -112,15 +121,17 @@ fn nothing_is_saved_unless_you_say_so() {
     open_dialog(&mut s);
     s.keys("down escape");
     s.wait(1.);
-    assert_eq!((dialog(&mut s, |_| ()), asked.borrow().clone()), (None, None));
-    // It's asked again, and there's never more than one.
-    open_dialog(&mut s);
-    open_dialog(&mut s);
+    assert_eq!((s.how(|_, _| ()), asked.borrow().clone()), (None, None));
+    // It's asked again, but only once if you ask twice.
+    let twice = |_: AnyView, window: &mut Window, cx: &mut App| {
+        (0..2).for_each(|_| window.dispatch_action(Box::new(SaveSmaller), cx));
+    };
+    s.cx.update_window(s.window, twice).unwrap();
+    s.wait(1.);
+    assert!(s.has_dialog());
     s.keys("escape");
     s.wait(1.);
-    assert_eq!(dialog(&mut s, |_| ()), None);
-    let shot = s.shot("closed");
-    assert_ne!(color(&shot, point(px(5.), px(400.))), [0, 0, 0]);
+    assert!(!s.has_dialog());
     // Without a place there's no file either, and Save still means a new one.
     open_dialog(&mut s);
     s.keys("down enter");
@@ -130,18 +141,18 @@ fn nothing_is_saved_unless_you_say_so() {
     // An empty window has nothing to save.
     let mut s = Screen::new(&[]);
     open_dialog(&mut s);
-    assert_eq!(dialog(&mut s, |_| ()), None);
+    assert_eq!(s.how(|_, _| ()), None);
 }
 
 #[test]
 fn it_says_when_nothing_gets_smaller() {
     let mut s = Screen::new(&[file("text.pdf", &simple("Seat 14C", 1))]);
     open_dialog(&mut s);
-    assert_eq!(dialog(&mut s, SaveHow::is_small_already), Some(true));
+    assert_eq!(s.how(|d, _| d.is_small_already()), Some(true));
     s.shot("nothing-smaller");
     let mut s = Screen::new(&[photo_page("ticket.pdf")]);
     open_dialog(&mut s);
-    assert_eq!(dialog(&mut s, SaveHow::is_small_already), Some(false));
+    assert_eq!(s.how(|d, _| d.is_small_already()), Some(false));
 }
 
 #[test]
@@ -158,25 +169,25 @@ fn the_arrow_beside_the_button_leads_there() {
     };
     s.save_to(Some(copy.clone()));
     from_menu(&mut s, 55.);
-    assert_eq!((dialog(&mut s, |_| ()), width(&copy)), (None, 1200));
+    assert_eq!((s.how(|_, _| ()), width(&copy)), (None, 1200));
     // The whole row counts, also where it says how large the file will be.
     from_menu(&mut s, 79.);
     for (x, y, wanted) in [(383., 170., Shrink::Light), (740., 252., Shrink::Strong), (600., 211., Shrink::Medium)] {
         s.click(point(px(x), px(y)));
-        assert_eq!(dialog(&mut s, |d| d.chosen().shrink), Some(wanted));
+        assert_eq!(level(&mut s), Some(wanted));
     }
-    s.click(point(px(644.), px(305.)));
+    s.click(point(px(644.), px(342.)));
     s.wait(1.);
-    assert_eq!((dialog(&mut s, |_| ()), width(&copy)), (None, 1200), "it was cancelled");
+    assert_eq!((s.how(|_, _| ()), width(&copy)), (None, 1200), "it was cancelled");
     from_menu(&mut s, 79.);
     s.click(point(px(383.), px(170.)));
-    s.click(point(px(716.), px(305.)));
+    s.click(point(px(716.), px(342.)));
     s.wait(1.);
-    assert_eq!((dialog(&mut s, |_| ()), width(&copy)), (None, 440));
+    assert_eq!((s.how(|_, _| ()), width(&copy)), (None, 440));
     // The menu is there as well when there's nothing new to save.
     assert!(s.project(|p, _| p.is_saved()));
     from_menu(&mut s, 79.);
-    assert!(dialog(&mut s, |_| ()).is_some());
+    assert!(s.how(|_, _| ()).is_some());
     let mut s = Screen::sized(&[ticket], size(px(760.), px(520.)));
     open_dialog(&mut s);
     s.shot("smaller-narrow");
