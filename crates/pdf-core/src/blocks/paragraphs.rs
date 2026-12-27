@@ -13,6 +13,8 @@ use std::collections::HashMap;
 const FURTHEST: f64 = 2.5;
 /// How many lines above and below are looked at.
 const NEAR: usize = 200;
+/// A line with fewer words than this can be a text of its own, such as "Seat 12A".
+const FEW_WORDS: usize = 4;
 
 /// Lines below each other that look alike, evenly spaced and lined up.
 struct Stack {
@@ -64,8 +66,16 @@ pub(super) fn join(page: &PageText, segments: Vec<Segment>, align: Align, to_pag
         align => align,
     };
     let pairs = || stack.lines.windows(2);
-    let is_list = pairs().any(|p| guess.fits(&stack, p[0], p[1]));
-    let is_break = |p: &[usize]| guess.fits(&stack, p[0], p[1]) || is_list && guess.goes_on(p[0], p[1]) <= 0;
+    // In an address, most lines end before they're full.
+    let is_list = 2 * pairs().filter(|p| guess.fits(&stack, p[0], p[1])).count() >= segments.len() - 1;
+    let is_short = |line: usize| guess.read(&segments[line].spots).split_whitespace().count() < FEW_WORDS;
+    let is_break = |p: &[usize]| {
+        let (a, b) = (&segments[p[0]], &segments[p[1]]);
+        let gap = (b.y - a.y) / a.size.max(b.size);
+        guess.fits(&stack, p[0], p[1])
+            || (is_list || is_short(p[0])) && guess.goes_on(p[0], p[1]) <= 0
+            || !(0.7..FURTHEST).contains(&gap)
+    };
     (guess.block(&stack.lines, &stack, align, to_page), pairs().map(is_break).collect())
 }
 

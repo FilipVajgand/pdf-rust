@@ -5,7 +5,7 @@ mod common;
 use common::{PdfBuilder, bytes, editing::*, for_each_real_file};
 use lopdf::dictionary;
 use pdf_core::{
-    Align, Document, Edit, PageFonts, Source, TextBox, draw,
+    Align, Color, Document, Edit, PageFonts, Source, TextBox, draw,
     kurbo::{Affine, Point, Vec2},
     layout,
 };
@@ -113,6 +113,36 @@ fn split_a_box_that_was_moved_and_styled() {
     let first = &parts[0];
     assert_eq!((first.styles[first.chars[8].style].size, first.styles[first.chars[0].style].size), (14.0, 10.0));
     parts.iter().for_each(|p| assert!(check(&o, &before, p).is_ok()));
+    // The lines of a box with large text are boxes with large text.
+    let mut large = before.clone();
+    large.restyle(0..before.chars.len(), |s| s.set_size(20.0));
+    let parts = o.d.pages[0].split(&large);
+    assert!(parts.iter().all(|p| p.usual_size == 20.0), "{:?}", parts.iter().map(|p| p.usual_size).collect::<Vec<_>>());
+}
+
+/// Letters that the font doesn't have are drawn with another one, and still are when their line is on its own.
+#[test]
+fn split_text_with_a_replaced_font() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let mut b = o.boxed("Please");
+    change(&o.f, &mut b, "airport", "中 airport");
+    let instead = |b: &TextBox| b.chars.iter().find(|c| c.text == "中").unwrap().instead;
+    assert!(instead(&b).is_some());
+    let parts = o.d.pages[0].split(&b);
+    assert_eq!(instead(&parts[0]), instead(&b));
+    let joined = o.d.pages[0].join(&parts.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!((instead(&joined), joined.text()), (instead(&b), b.text()));
+}
+
+/// Words can be further apart than the font says.
+#[test]
+fn a_line_without_spaces_knows_how_wide_they_are() {
+    let content = "BT /F1 10 Tf 5 Tw 72 300 Td (Gate 14 in hall B) Tj 0 -12 Td (Boarding) Tj ET";
+    let o = document(content);
+    let joined = o.d.pages[0].join(&[&o.boxed("Gate"), &o.boxed("Boarding")]).unwrap();
+    let parts = o.d.pages[0].split(&joined);
+    assert!(joined.space.is_some_and(|space| (space - 0.778).abs() < 1e-6), "{:?}", joined.space);
+    assert_eq!((parts[1].text().as_str(), parts[1].space), ("Boarding", joined.space));
 }
 
 #[test]
@@ -151,6 +181,15 @@ fn split_shares_out_underlines_and_links() {
     check(&o, &b, &parts[1]).unwrap();
     change(&o.f, &mut parts[2], "plane", "aeroplane");
     check(&o, &b, &parts[2]).unwrap();
+    // Words with a new look keep their underline.
+    let mut red = b.clone();
+    let flight = PARAGRAPH[0].len() + 1 + "your ".len();
+    red.restyle(flight..flight + "flight.".len(), |s| s.color = Color::Rgb([200, 0, 0]));
+    let mut second = o.d.pages[0].split(&red).swap_remove(1);
+    let style = |b: &TextBox, word: &str| b.styles[b.chars[b.text().find(word).unwrap()].style].clone();
+    assert_eq!((style(&second, "flight").color, style(&second, "flight").marks.len()), (Color::Rgb([200, 0, 0]), 1));
+    change(&o.f, &mut second, "your", "your own");
+    check(&o, &b, &second).unwrap();
     // Together they still are one link.
     let d = put(&o, &parts);
     let saved = Source::from_bytes("saved.pdf", pdf_core::to_bytes(&d).unwrap(), None).unwrap();
@@ -216,6 +255,102 @@ fn join_pieces_of_one_line() {
     assert!((place(&joined, " seat").width - 2.78).abs() < 1e-6, "{:?}", place(&joined, " seat"));
 }
 
+/// Text can be drawn twice to look bold, and the space between two words can be nothing but a gap.
+#[test]
+fn copies_and_gaps_come_along() {
+    let twice = |x: f64, y: f64, text: &str| at(x, y, text) + &at(x + 0.3, y, text);
+    let o = document(&(twice(72.0, 300.0, "Seat") + &twice(110.0, 300.0, "12A") + &at(72.0, 270.0, "Gate 14")));
+    let (seat, number, gate) = (o.boxed("Seat"), o.boxed("12A"), o.boxed("Gate"));
+    let before = o.d.pages[0].join(&[&seat, &number, &gate]).unwrap();
+    assert_eq!(before.from.as_ref().unwrap().copies.len(), 7);
+    let mut line = o.d.pages[0].join(&[&seat, &number]).unwrap();
+    change(&o.f, &mut line, "12A", "12C");
+    let joined = o.d.pages[0].join(&[&line, &gate]).unwrap();
+    assert_eq!(joined.text(), "Seat 12C\nGate 14");
+    check(&o, &before, &joined).unwrap();
+    let number = |b: &TextBox| layout(b, &o.f).lines[0].at[5].x;
+    assert_eq!(number(&joined), number(&before));
+}
+
+#[test]
+fn text_over_other_text_stays_a_line_of_its_own() {
+    let o = document(&(at(72.0, 300.0, "Boarding") + &at(80.0, 300.0, "Gate 14")));
+    let joined = o.d.pages[0].join(&[&o.boxed("Boarding"), &o.boxed("Gate")]).unwrap();
+    assert_eq!(joined.text(), "Boarding\nGate 14");
+    assert_eq!(put(&o, &[joined]).pages[0].delta(), Ok(None));
+    // None of its letters is right on top of the same one, which would count as one that's drawn twice.
+    let o = document(&(at(72.0, 300.0, PARAGRAPH[0]) + &at(73.0, 300.0, "my gym")));
+    let joined = o.d.pages[0].join(&[&o.boxed("Please"), &o.boxed("my gym")]).unwrap();
+    assert_eq!(joined.text(), format!("{}\nmy gym", PARAGRAPH[0]));
+}
+
+/// Lines far apart aren't a paragraph, whatever they say.
+#[test]
+fn lines_far_apart_stay_lines() {
+    let o = document(&(at(72.0, 300.0, PARAGRAPH[0]) + &at(72.0, 270.0, PARAGRAPH[1])));
+    let joined = o.d.pages[0].join(&[&o.boxed("Please"), &o.boxed("your")]).unwrap();
+    assert_eq!(joined.text(), PARAGRAPH[..2].join("\n"));
+}
+
+/// One line that ends early doesn't make a list of all the others.
+#[test]
+fn join_two_paragraphs() {
+    let texts = [
+        "Please arrive at the airport at least two hours before",
+        "your flight.",
+        "Mind that every bag and suitcase you bring along to the",
+        "Gate has to fit below the seat of the passenger who sits",
+        "in front of you.",
+    ];
+    let o = document(&lines(72.0, 300.0, &texts));
+    let boxes: Vec<TextBox> = o.d.pages[0].boxes().iter().map(|b| (*b.text).clone()).collect();
+    let joined = o.d.pages[0].join(&boxes.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!(joined.text(), format!("{}\n{}", texts[..2].join(" "), texts[2..].join(" ")));
+}
+
+#[test]
+fn join_a_line_between_two_others() {
+    let o = document(&(at(72.0, 300.0, "One") + &at(72.0, 250.0, "Two of them") + &at(72.0, 200.0, "Three")));
+    let around = o.d.pages[0].join(&[&o.boxed("One"), &o.boxed("Three")]).unwrap();
+    assert_eq!(around.text(), "One\nThree");
+    for boxes in [[&around, &o.boxed("Two")], [&o.boxed("Two"), &around]] {
+        let joined = o.d.pages[0].join(&boxes).unwrap();
+        assert_eq!(joined.text(), "One\nTwo of them\nThree");
+    }
+}
+
+/// Lines that aren't a paragraph get wider when you type, like a line on its own.
+#[test]
+fn joined_lines_do_not_wrap() {
+    let o = document(&lines(72.0, 300.0, &["Seat 12A", "Gate 14"]));
+    let mut joined = o.d.pages[0].join(&[&o.boxed("Seat"), &o.boxed("Gate")]).unwrap();
+    assert_eq!((joined.text().as_str(), joined.width), ("Seat 12A\nGate 14", None));
+    assert_eq!(joined.from.as_ref().unwrap().width, None);
+    let before = joined.clone();
+    change(&o.f, &mut joined, "12A", "12A at the window");
+    check(&o, &before, &joined).unwrap();
+    assert_eq!(layout(&joined, &o.f).lines.len(), 2);
+    // Text that goes on below does.
+    let o = document(&lines(72.0, 300.0, &["We meet Mr. John", "Smith at gate 14"]));
+    let joined = o.d.pages[0].join(&[&o.boxed("We"), &o.boxed("Smith")]).unwrap();
+    assert_eq!(joined.text(), "We meet Mr. John Smith at gate 14");
+    assert!(joined.width.is_some());
+}
+
+/// There's a line break between two lines, whatever was typed at the end of the first.
+#[test]
+fn join_after_a_typed_space_or_line_break() {
+    let o = document(&lines(72.0, 300.0, &["Gate 14 in hall B", "Boarding starts at 9:40 and ends at 10:05"]));
+    let boarding = o.boxed("Boarding");
+    for typed in ["C", "C ", "C\n"] {
+        let mut gate = o.boxed("Gate");
+        change(&o.f, &mut gate, "B", typed);
+        let joined = o.d.pages[0].join(&[&gate, &boarding]).unwrap();
+        let said: Vec<String> = joined.text().lines().map(|line| line.trim_end().to_owned()).collect();
+        assert_eq!(said, ["Gate 14 in hall C", "Boarding starts at 9:40 and ends at 10:05"], "{typed:?}");
+    }
+}
+
 #[test]
 fn join_keeps_what_was_typed() {
     let texts = ["Mind that every bag and suitcase you bring along to the", "Gate has to fit below the seat."];
@@ -228,6 +363,11 @@ fn join_keeps_what_was_typed() {
     assert_eq!(joined.text(), "Mind that every bag you bring along to the Train has to fit below the seat.");
     let train = joined.text().find("Train").unwrap();
     assert_eq!(joined.styles[joined.chars[train].style].size, 12.0);
+    // A space at the end of a line that goes on is the one between the two words.
+    let mut other = o.boxed("Mind");
+    change(&o.f, &mut other, "to the", "to our ");
+    let text = o.d.pages[0].join(&[&other, &b]).unwrap().text();
+    assert!(text.contains("along to our Train has"), "{text}");
     check(&o, &o.d.pages[0].join(&[&o.boxed("Mind"), &o.boxed("Gate")]).unwrap(), &joined).unwrap();
 }
 
@@ -255,22 +395,94 @@ fn join_where_the_first_one_is() {
     );
 }
 
+/// A box that was added on the page, in the style of another one.
+fn added(o: &Open, like: &TextBox, x: f64, y: f64, text: &str) -> TextBox {
+    let style = pdf_core::Style { copies: vec![], ..like.styles[0].clone() };
+    let mut b = TextBox::new(Affine::translate((x, y)) * Affine::FLIP_Y, style, None);
+    o.f.type_in(&mut b, 0..0, text, None);
+    b
+}
+
 #[test]
 fn join_added_text() {
     let o = document(&at(72.0, 300.0, "Boarding at"));
     let old = o.boxed("Boarding");
-    let new = |x: f64, y: f64, text: &str| {
-        let style = pdf_core::Style { copies: vec![], ..old.styles[0].clone() };
-        let mut b = TextBox::new(Affine::translate((x, y)) * Affine::FLIP_Y, style, None);
-        o.f.type_in(&mut b, 0..0, text, None);
-        b
-    };
-    let (beside, below) = (new(130.0, 300.0, "gate 14"), new(72.0, 280.0, "Be on time"));
+    let (beside, below) = (added(&o, &old, 130.0, 300.0, "gate 14"), added(&o, &old, 72.0, 280.0, "Be on time"));
     let joined = o.d.pages[0].join(&[&below, &old, &beside]).unwrap();
     assert_eq!(joined.text(), "Boarding at gate 14\nBe on time");
-    // Only what was added.
-    let joined = o.d.pages[0].join(&[&below, &beside]).unwrap();
-    assert_eq!((joined.text().as_str(), joined.from), ("gate 14\nBe on time", None));
+    // Above it, with a look of its own. The text from the file stays where it is.
+    let mut above = added(&o, &old, 72.0, 330.0, "Notice 中");
+    above.restyle(0..8, |s| s.color = Color::Rgb([200, 0, 0]));
+    let joined = o.d.pages[0].join(&[&beside, &old, &above]).unwrap();
+    let place = |x: f64, y: f64| Point::new(x, y);
+    assert_eq!(
+        arranged(&o, &joined),
+        [("Notice 中".to_owned(), place(72.0, 288.0 + 24.0)), ("Boarding at gate 14".to_owned(), place(72.0, 300.0))]
+    );
+    let looks = |b: &TextBox, i: usize| (b.styles[b.chars[i].style].color, b.chars[i].instead);
+    assert!((0..8).all(|i| looks(&joined, i) == looks(&above, i)) && looks(&joined, 7).1.is_some());
+    assert_eq!(looks(&joined, joined.chars.len() - 1), looks(&old, 0));
+    // One line starts where its first text did.
+    let before = added(&o, &old, 40.0, 300.5, "Now:");
+    let joined = o.d.pages[0].join(&[&old, &beside, &before]).unwrap();
+    assert_eq!(arranged(&o, &joined), [("Now: Boarding at gate 14".to_owned(), place(40.0, 300.0))]);
+    // The first line stays where it is, also below another one that's now in front of it.
+    let two = added(&o, &old, 40.0, 300.0, "Now:\n9:40");
+    let joined = o.d.pages[0].join(&[&old, &two]).unwrap();
+    let lines = arranged(&o, &joined);
+    assert_eq!(lines, [("Now:".to_owned(), place(40.0, 312.0)), ("9:40 Boarding at".to_owned(), place(40.0, 300.0))]);
+    // A space at the end is no line of its own.
+    let mut spaced = old.clone();
+    change(&o.f, &mut spaced, "at", "at ");
+    let joined = o.d.pages[0].join(&[&spaced, &below]).unwrap();
+    let said: Vec<String> = arranged(&o, &joined).into_iter().map(|line| line.0).collect();
+    assert_eq!(said, ["Boarding at", "Be on time"]);
+}
+
+/// The lines below stay where they are when something gets in front of the first one.
+#[test]
+fn join_text_in_front_of_a_paragraph() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let old = o.boxed("Please");
+    let joined = o.d.pages[0].join(&[&old, &added(&o, &old, 40.0, 300.0, "Note:")]).unwrap();
+    let lines = arranged(&o, &joined);
+    assert!(lines[0].0.starts_with("Note: Please arrive"), "{lines:?}");
+    assert!(lines.iter().all(|line| line.1.x == 72.0), "{lines:?}");
+}
+
+#[test]
+fn join_only_added_text() {
+    let o = document(&at(72.0, 300.0, "Boarding at"));
+    let old = o.boxed("Boarding");
+    let (name, value) = (added(&o, &old, 50.0, 200.0, "Name:"), added(&o, &old, 100.0, 200.1, "Jane"));
+    let below = added(&o, &old, 50.0, 180.0, "Seat 12A");
+    let place = |y: f64| Point::new(50.0, y);
+    for boxes in [[&name, &value, &below], [&below, &value, &name]] {
+        let joined = o.d.pages[0].join(&boxes).unwrap();
+        assert_eq!(joined.from, None);
+        let lines = arranged(&o, &joined);
+        assert_eq!(lines, [("Name: Jane".to_owned(), place(200.0)), ("Seat 12A".to_owned(), place(188.0))]);
+    }
+}
+
+/// Added text between two lines of a box gets a line of its own.
+#[test]
+fn join_added_text_between_lines() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let old = o.boxed("Please");
+    let (one, two) = (added(&o, &old, 72.0, 294.0, "Or call"), added(&o, &old, 150.0, 294.0, "us."));
+    let last = added(&o, &old, 72.0, 291.0 + 1.0, "Any time");
+    let joined = o.d.pages[0].join(&[&two, &old, &one]).unwrap();
+    let rest = PARAGRAPH[1..].join(" ");
+    assert_eq!(joined.text(), format!("{}\nOr call us.\n{rest}", PARAGRAPH[0]));
+    let joined = o.d.pages[0].join(&[&last, &old]).unwrap();
+    assert_eq!(joined.text(), format!("{}\nAny time\n{rest}", PARAGRAPH[0]));
+    // Where there's a line break already, it's still only one.
+    let o = document(&(at(72.0, 300.0, "Seat 12A") + &at(72.0, 260.0, "Gate 14")));
+    let both = o.d.pages[0].join(&[&o.boxed("Seat"), &o.boxed("Gate")]).unwrap();
+    let texts = [added(&o, &both, 72.0, 270.0, "at nine"), added(&o, &both, 72.0, 285.0, "Boarding")];
+    let joined = o.d.pages[0].join(&[&texts[0], &both, &texts[1]]).unwrap();
+    assert_eq!(joined.text(), "Seat 12A\nBoarding\nat nine\nGate 14");
 }
 
 #[test]

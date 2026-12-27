@@ -1,7 +1,7 @@
 mod common;
 
 use common::simple;
-use pdf_core::{Document, History, PageId, Source};
+use pdf_core::{Color, Document, Edit, FontUse, History, PageId, Source, Style, TextBox};
 
 /// Every page as "<file><page number>", so the order is easy to read.
 fn order(d: &Document) -> String {
@@ -84,6 +84,40 @@ fn removes_and_extracts() {
     assert_eq!(order(&d.only(&picked)), "a1 a3");
     d.remove(&picked);
     assert_eq!(order(&d), "a2 a4");
+}
+
+#[test]
+fn some_changes_of_a_page_replace_others() {
+    let mut d = file("a", 2);
+    let page = d.pages[1].id;
+    let text = |size: f64| {
+        let style = Style {
+            font: FontUse::Pdf(0),
+            size,
+            stretch: 1.0,
+            slant: 0.0,
+            rise: 0.0,
+            spacing: 0.0,
+            color: Color::Rgb([0; 3]),
+            copies: vec![],
+            marks: vec![],
+        };
+        Edit::Text(TextBox::new(Default::default(), style, None))
+    };
+    let sizes = |d: &Document| -> Vec<f64> {
+        d.pages[1]
+            .edits()
+            .iter()
+            .map(|edit| match &**edit {
+                Edit::Text(b) => b.usual_size,
+            })
+            .collect()
+    };
+    assert_eq!(d.replace(page, &[], vec![text(1.0), text(2.0), text(3.0), text(4.0)]), 0);
+    let before = d.clone();
+    assert_eq!(d.replace(page, &[1, 0], vec![text(5.0)]), 2);
+    assert_eq!((sizes(&d), sizes(&before)), (vec![3.0, 4.0, 5.0], vec![1.0, 2.0, 3.0, 4.0]));
+    assert!(d.pages[0].edits().is_empty());
 }
 
 #[test]
