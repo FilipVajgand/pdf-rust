@@ -28,6 +28,9 @@ pub struct PageText {
     pub area: Rect,
     /// The drawing engine puts every letter in the same place. If it doesn't, no letter is editable.
     pub agrees: bool,
+    /// Areas and pictures that may hide what's below them. Each comes with the number of `shows` that are
+    /// drawn before it.
+    pub(crate) painted: Vec<(usize, Rect)>,
 }
 
 /// A list of instructions: the page's own, or those of a drawing it uses.
@@ -37,6 +40,12 @@ pub struct Stream {
     pub ops: Arc<[Op]>,
     /// What applies before the first instruction.
     pub start: State,
+    /// The instructions in the stream around it that set the colour and so on.
+    pub(crate) around: Arc<Vec<Setting>>,
+    /// The names it has for fonts, with their places in [`PageText::fonts`].
+    pub(crate) fonts: Vec<(Vec<u8>, usize)>,
+    /// How many of its instructions are drawn. A broken one ends the drawing.
+    pub(crate) followed: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +57,10 @@ pub enum StreamKind {
         op: usize,
         id: ObjectId,
     },
-    /// What a form field or note shows. `index` counts the page's notes.
+    /// What a form field or note shows: drawing `id`. `index` counts the page's notes.
     Annotation {
         index: usize,
-        id: Option<ObjectId>,
+        id: ObjectId,
     },
 }
 
@@ -219,6 +228,11 @@ impl Letter {
     pub fn area(&self) -> Rect {
         Rect::new(0.0, -0.2, self.advance.max(0.05), 0.75)
     }
+
+    /// The same on the page.
+    pub(crate) fn on_page(&self) -> Rect {
+        around(&corners(self.area(), self.matrix))
+    }
 }
 
 impl Shape {
@@ -289,13 +303,13 @@ impl State {
 }
 
 /// The smallest box around some points.
-fn around(points: &[Point]) -> Rect {
+pub(crate) fn around(points: &[Point]) -> Rect {
     let first = points.first().copied().unwrap_or_default();
     points.iter().fold(Rect::from_points(first, first), |r, &p| r.union_pt(p))
 }
 
 /// The box takes this form on the page: its corners, going round.
-fn corners(r: Rect, to_page: Affine) -> [Point; 4] {
+pub(crate) fn corners(r: Rect, to_page: Affine) -> [Point; 4] {
     [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|p| to_page * Point::from(p))
 }
 

@@ -7,7 +7,7 @@ mod names;
 mod outline;
 
 use crate::{
-    Document,
+    Document, EditError,
     objects::{get, get_dict},
 };
 use copy::{Copier, Scope};
@@ -26,6 +26,7 @@ pub enum SaveError {
     Empty,
     /// The file couldn't be written.
     Write(String),
+    Edit(EditError),
 }
 
 impl fmt::Display for SaveError {
@@ -33,6 +34,7 @@ impl fmt::Display for SaveError {
         match self {
             Self::Empty => f.write_str("There are no pages to save."),
             Self::Write(why) => write!(f, "The file couldn't be saved ({why})."),
+            Self::Edit(e) => e.fmt(f),
         }
     }
 }
@@ -50,7 +52,9 @@ pub fn to_bytes(document: &Document) -> Result<Vec<u8>, SaveError> {
     if document.pages.is_empty() {
         return Err(SaveError::Empty);
     }
-    let mut copier = Copier::new(document);
+    let deltas: Result<Vec<_>, _> = document.pages.iter().map(|p| p.delta()).collect();
+    let deltas = deltas.map_err(SaveError::Edit)?;
+    let mut copier = Copier::new(document, &deltas);
     forms::choose(&mut copier);
 
     let tree = copier.out.new_object_id();

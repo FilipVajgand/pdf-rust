@@ -150,7 +150,7 @@ fn annotation_letters() {
     assert_eq!(editable(&t), "pagenote");
     assert_eq!(t.letters[4].matrix.as_coeffs(), [20.0, 0.0, 0.0, 20.0, 204.0, 310.0]);
     let kind = t.streams[t.letters[4].place.stream].kind;
-    assert!(matches!(kind, StreamKind::Annotation { index: 1, id: Some(_) }), "{kind:?}");
+    assert!(matches!(kind, StreamKind::Annotation { index: 1, .. }), "{kind:?}");
 }
 
 #[test]

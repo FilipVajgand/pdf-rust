@@ -1,8 +1,8 @@
 //! Follows a page's instructions the way the drawing engine does, and notes each letter on the way.
 
 use super::{
-    Clip, Letter, PageText, Place, SettingKind as Kind, Shape, Show, State, Stream, StreamKind, around, corners,
-    is_upright, paths::Paths,
+    Clip, Letter, PageText, Place, Setting, SettingKind as Kind, Shape, Show, State, Stream, StreamKind, around,
+    corners, is_upright, paths::Paths,
 };
 use crate::{
     content::{Op, Operand, read},
@@ -53,7 +53,7 @@ pub(super) fn walk<'a>(page: &Page<'a>) -> Walk<'a> {
     };
     let bytes: Arc<[u8]> = page.page_stream().unwrap_or_default().into();
     let ops = read(&bytes).into();
-    walk.stream(StreamKind::Page, bytes, ops, page.resources(), State::default());
+    walk.stream(StreamKind::Page, (bytes, ops), page.resources(), State::default(), Arc::default());
     if let Some(notes) = page.raw().get::<Array<'_>>("Annots") {
         for (index, note) in notes.filter_iter::<Dict<'_>>().enumerate() {
             walk.annotation(index, &note, page.resources());
@@ -134,9 +134,24 @@ struct Known {
 }
 
 impl<'a> Walk<'a> {
-    fn stream(&mut self, kind: StreamKind, bytes: Arc<[u8]>, ops: Arc<[Op]>, resources: &Resources<'a>, start: State) {
+    fn stream(
+        &mut self,
+        kind: StreamKind,
+        (bytes, ops): Content,
+        resources: &Resources<'a>,
+        start: State,
+        around: Arc<Vec<Setting>>,
+    ) {
         let id = self.text.streams.len();
-        self.text.streams.push(Stream { kind, bytes: bytes.clone(), ops: ops.clone(), start: start.clone() });
+        self.text.streams.push(Stream {
+            kind,
+            bytes: bytes.clone(),
+            ops: ops.clone(),
+            start: start.clone(),
+            around,
+            fonts: vec![],
+            followed: ops.len(),
+        });
         let (mut s, mut saved) = (start, vec![]);
         let (mut paths, mut cutting) = (Paths::default(), false);
 
@@ -149,7 +164,10 @@ impl<'a> Walk<'a> {
             // hayro's own reading of the instruction, so that odd ones mean the same to both.
             // After a broken outline it stops, and so does this.
             let mut one = TypedIter::new(raw);
-            let Some(typed) = one.next() else { break };
+            let Some(typed) = one.next() else {
+                self.text.streams[id].followed = at;
+                break;
+            };
             let mut painted = None;
             match typed {
                 T::SaveState(_) => saved.push(s.clone()),
@@ -176,6 +194,10 @@ impl<'a> Walk<'a> {
                 T::TextFont(f) => {
                     s.font = self.font(resources.get_font(f.0));
                     s.size = f.1.as_f64();
+                    let names = &mut self.text.streams[id].fonts;
+                    if let Some(font) = s.font.filter(|_| names.iter().all(|n| n.0 != **f.0)) {
+                        names.push((f.0.to_vec(), font));
+                    }
                 }
                 T::CharacterSpacing(n) => s.char_space = n.0.as_f64(),
                 T::WordSpacing(n) => s.word_space = n.0.as_f64(),
@@ -288,7 +310,7 @@ impl<'a> Walk<'a> {
     fn form(&mut self, kind: StreamKind, form: &PdfStream<'a>, around_it: &Resources<'a>, mut s: State) -> Option<()> {
         let dict = form.dict();
         let area = dict.get::<[f32; 4]>("BBox")?.map(f64::from);
-        let (bytes, ops) = self.read(form)?;
+        let content = self.read(form)?;
         if self.depth == DEEPEST {
             return None;
         }
@@ -301,9 +323,9 @@ impl<'a> Walk<'a> {
         let edges = corners(Rect::new(area[0], area[1], area[2], area[3]), s.ctm);
         s.cut(Clip { bounds: around(&edges), exact: is_upright(&edges) });
         // The names in these instructions belong to the stream around it.
-        s.settings = Arc::default();
+        let around = std::mem::take(&mut s.settings);
         let own = dict.get::<Dict<'_>>("Resources").map(Resources::new);
-        self.stream(kind, bytes, ops, own.as_ref().unwrap_or(around_it), s);
+        self.stream(kind, content, own.as_ref().unwrap_or(around_it), s, around);
         self.depth -= 1;
         if layer {
             self.layers.pop();
@@ -339,8 +361,9 @@ impl<'a> Walk<'a> {
         let from = around(&corners(Rect::new(area[0], area[1], area[2], area[3]), matrix_of(look.dict())));
         let (sx, sy) = ((r.x1 - r.x0) / from.width(), (r.y1 - r.y0) / from.height());
         let ctm = Affine::new([sx, 0.0, 0.0, sy, r.x0 - sx * from.x0, r.y0 - sy * from.y0]);
-        let id = note.obj_id().map(|id| (id.obj_number, id.gen_number as u16));
-        self.form(StreamKind::Annotation { index, id }, &look, resources, State { ctm, ..State::default() })
+        let id = look.obj_id();
+        let kind = StreamKind::Annotation { index, id: (id.obj_number, id.gen_number as u16) };
+        self.form(kind, &look, resources, State { ctm, ..State::default() })
     }
 
     fn begin_section(&mut self, layer: bool) {

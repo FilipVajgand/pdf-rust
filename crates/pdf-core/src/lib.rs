@@ -2,6 +2,7 @@
 
 mod blocks;
 pub mod content;
+mod delta;
 mod document;
 mod draw;
 mod fonts;
@@ -13,6 +14,7 @@ mod source;
 mod textbox;
 
 pub use blocks::{Align, Block, BlockLine};
+pub use delta::{Delta, Edit, EditError};
 pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};

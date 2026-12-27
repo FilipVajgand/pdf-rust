@@ -16,10 +16,16 @@ impl NewObjects {
         Self { last, objects: BTreeMap::new() }
     }
 
-    pub fn add(&mut self, object: impl Into<Object>) -> ObjectId {
+    /// The number of an object that will be added later.
+    pub fn reserve(&mut self) -> ObjectId {
         self.last += 1;
-        self.objects.insert((self.last, 0), object.into());
         (self.last, 0)
+    }
+
+    pub fn add(&mut self, object: impl Into<Object>) -> ObjectId {
+        let id = self.reserve();
+        self.objects.insert(id, object.into());
+        id
     }
 }
 

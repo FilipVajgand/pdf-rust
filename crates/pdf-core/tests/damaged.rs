@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Dice, PdfBuilder, simple};
-use pdf_core::{Document, Page, Source, draw, to_bytes};
+use pdf_core::{Document, Edit, Page, PageFonts, Source, TextBox, draw, to_bytes};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -78,7 +78,7 @@ fn damaged_files_never_crash_or_hang() {
             let finished = &finished;
             scope.spawn(move || {
                 let mut dice = Dice(0x9E3779B97F4A7C15 ^ (n as u64 + 1));
-                let (mut opened, mut drawn) = (0, 0);
+                let (mut opened, mut drawn, mut edited) = (0, 0, 0);
                 for round in 0..rounds {
                     let damaged = damage(file, &mut dice);
                     let step = |step| {
@@ -101,7 +101,20 @@ fn damaged_files_never_crash_or_hang() {
                         opened += 1;
                         let mut document = Document::default();
                         document.insert(0, &source);
-                        drawn += document.pages.iter().filter(|p| can_draw(p)).count();
+                        let good: Vec<_> = document.pages.iter().filter(|p| can_draw(p)).map(|p| p.id).collect();
+                        drawn += good.len();
+                        if good.contains(&document.pages[0].id) {
+                            step("edit");
+                            let fonts = PageFonts::new(&source, 0);
+                            let boxes = fonts.text().blocks();
+                            if !boxes.is_empty() {
+                                let mut b = TextBox::from_block(fonts.text(), &boxes[dice.roll(boxes.len())]);
+                                let at = dice.roll(b.chars.len() + 1);
+                                fonts.type_in(&mut b, at..at, "12 Ő", None);
+                                document.set_edit(good[0], None, Some(Edit::Text(b)));
+                                edited += usize::from(can_draw(&document.pages[0]));
+                            }
+                        }
                         step("save");
                         let _ = to_bytes(&document);
                     });
@@ -115,7 +128,7 @@ fn damaged_files_never_crash_or_hang() {
                 }
                 *busy.lock().unwrap() = None;
                 finished.fetch_add(1, Ordering::Relaxed);
-                println!("file {n}: {rounds} damaged copies, {opened} opened, {drawn} pages drawn");
+                println!("file {n}: {rounds} damaged copies, {opened} opened, {drawn} pages drawn, {edited} edited");
             });
         }
         while finished.load(Ordering::Relaxed) < files.len() {

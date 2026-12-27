@@ -1,0 +1,184 @@
+//! Turns the changes to a page into PDF objects.
+//!
+//! Drawing and saving both use these, so what's on screen is what ends up in the file. The opened file
+//! never changes: whatever looks different now is added as a new object that only this page refers to.
+
+mod names;
+mod stream;
+mod text;
+mod write;
+
+use crate::{
+    FaceId, Page, PageFonts, PageText, Source, StreamKind, TextBox,
+    draw::guarded,
+    fonts::embed::Embedded,
+    objects::{NewObjects, get_array, resolve},
+};
+use hayro::vello_cpu::kurbo::Affine;
+use lopdf::{Dictionary, Object, ObjectId, Stream};
+use names::Names;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fmt,
+    sync::Arc,
+};
+use stream::{Changed, without};
+use write::{matrix, write};
+
+/// Something that was changed on a page or added to it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Text(TextBox),
+}
+
+/// What's different about a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delta {
+    /// The page's own object. Its new version is one of `objects`.
+    pub page: ObjectId,
+    /// The others are new. Their numbers aren't used in the file.
+    pub objects: BTreeMap<ObjectId, Object>,
+}
+
+/// The changes to a page couldn't be worked out. This is always a bug, but the app shouldn't stop for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditError;
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The changes to a page couldn't be applied.")
+    }
+}
+
+impl std::error::Error for EditError {}
+
+impl Page {
+    /// The objects that this page's changes lead to, or `None` if it still looks like in its file.
+    pub fn delta(&self) -> Result<Option<Arc<Delta>>, EditError> {
+        if self.edits().is_empty() {
+            return Ok(None);
+        }
+        self.known.delta.get_or_init(|| guarded(|| work_out(self)).unwrap_or(Err(EditError))).clone()
+    }
+}
+
+fn work_out(page: &Page) -> Result<Option<Arc<Delta>>, EditError> {
+    let fonts = PageFonts::new(&page.source, page.index);
+    let mut changes = Changes {
+        source: &page.source,
+        page: page.source.page_ids[page.index],
+        fonts: &fonts,
+        t: fonts.text(),
+        new: NewObjects::after(page.source.doc.max_id),
+        installed: vec![],
+        streams: BTreeMap::new(),
+        removed: HashSet::new(),
+    };
+    for edit in page.edits() {
+        match &**edit {
+            Edit::Text(b) => changes.text(b),
+        }
+    }
+    // Edits that change nothing leave nothing to do.
+    if changes.streams.is_empty() && changes.removed.is_empty() {
+        return Ok(None);
+    }
+    changes.finish().map(|delta| Some(Arc::new(delta))).ok_or(EditError)
+}
+
+struct Changes<'a> {
+    source: &'a Source,
+    page: ObjectId,
+    fonts: &'a PageFonts,
+    t: &'a PageText,
+    new: NewObjects,
+    /// The Mac's fonts that are used here, and the objects they'll be.
+    installed: Vec<(FaceId, ObjectId, Embedded)>,
+    streams: BTreeMap<usize, Changed>,
+    removed: HashSet<usize>,
+}
+
+impl Changes<'_> {
+    fn changed(&mut self, stream: usize) -> &mut Changed {
+        let new = || Changed { names: Names::of(self.source, self.page, self.t, stream), ..Changed::default() };
+        self.streams.entry(stream).or_insert_with(new)
+    }
+
+    /// Takes the names of a changed stream, to add some and put them back.
+    fn take_names(&mut self, stream: usize) -> Names {
+        std::mem::take(&mut self.changed(stream).names)
+    }
+
+    fn finish(mut self) -> Option<Delta> {
+        let (t, doc) = (self.t, &self.source.doc);
+        let shows: BTreeSet<usize> = self.removed.iter().map(|&id| t.letters[id].show).collect();
+        for show in shows.into_iter().map(|show| &t.shows[show]) {
+            let new = without(t, show, &self.removed);
+            self.changed(show.stream).instead.insert(show.op, new);
+        }
+        for (_, id, font) in std::mem::take(&mut self.installed) {
+            font.finish(id, &mut self.new);
+        }
+        // What was on the page as a note or form field and is part of the page now.
+        let mut flat: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+        // Drawings come after the stream that uses them, so this goes from the inside to the outside.
+        while let Some((index, mut changed)) = self.streams.pop_last() {
+            changed.clean_up(doc, self.page, t, index);
+            if index == 0 && !flat.is_empty() {
+                let texts = std::mem::take(&mut changed.on_top);
+                changed.on_top = flat.values().flatten().copied().chain(texts).collect();
+            }
+            let content = changed.content(t, index);
+            match t.streams[index].kind {
+                StreamKind::Page => {
+                    let mut page = doc.get_dictionary(self.page).ok()?.clone();
+                    page.set("Contents", self.new.add(Stream::new(Dictionary::new(), content)));
+                    page.set("Resources", changed.names.dict);
+                    if !flat.is_empty() {
+                        let mut notes = get_array(doc, &page, b"Annots").to_vec();
+                        let mut count = 0..;
+                        notes.retain(|note| {
+                            let is_note = resolve(doc, note).as_dict().is_ok();
+                            !(is_note && count.next().is_some_and(|n| flat.contains_key(&n)))
+                        });
+                        page.set("Annots", notes);
+                    }
+                    let mut objects = self.new.objects;
+                    objects.insert(self.page, page.into());
+                    return Some(Delta { page: self.page, objects });
+                }
+                StreamKind::Form { parent, op, id } => {
+                    let form = self.form(id, changed.names, content, None)?;
+                    let parent = self.changed(parent);
+                    let mut draw = vec![];
+                    write(&mut draw, "Do", vec![Object::Name(parent.names.add(doc, b"XObject", form))]);
+                    parent.instead.insert(op, draw);
+                }
+                StreamKind::Annotation { index: note, id } => {
+                    let place = t.streams[index].start.ctm;
+                    let form = self.form(id, changed.names, content, Some(place))?;
+                    let page = self.changed(0);
+                    let mut draw = b"q\n".to_vec();
+                    write(&mut draw, "Do", vec![Object::Name(page.names.add(doc, b"XObject", form))]);
+                    draw.extend(b"Q\n");
+                    flat.insert(note, draw);
+                }
+            }
+        }
+        None
+    }
+
+    /// Adds a changed copy of a drawing.
+    fn form(&mut self, id: ObjectId, names: Names, content: Vec<u8>, place: Option<Affine>) -> Option<ObjectId> {
+        let mut dict = self.source.doc.get_object(id).ok()?.as_stream().ok()?.dict.clone();
+        for old in [&b"Filter"[..], b"DecodeParms", b"DL", b"F", b"FFilter", b"FDecodeParms", b"PieceInfo"] {
+            dict.remove(old);
+        }
+        dict.set("Subtype", "Form");
+        dict.set("Resources", names.dict);
+        if let Some(place) = place {
+            dict.set("Matrix", matrix(place));
+        }
+        Some(self.new.add(Stream::new(dict, content)))
+    }
+}

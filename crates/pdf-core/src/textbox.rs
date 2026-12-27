@@ -113,6 +113,8 @@ pub struct Origin {
     pub lines: Vec<OriginLine>,
     /// Every letter, including spaces at the ends of lines and copies below other letters.
     pub letters: Vec<usize>,
+    /// As in `Block`: letters that were drawn twice, each with the copy below it.
+    pub copies: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,9 +230,10 @@ impl TextBox {
         gaps.sort_by(f64::total_cmp);
         b.line_gap = gaps.get(gaps.len() / 2).copied().unwrap_or(LINE_GAP * b.usual_size);
         b.space = b.usual_space(spacing);
-        let copies = block.copies.iter().map(|c| c.1);
-        let letters = block.letters().chain(copies).collect();
-        b.from = Some(Origin { frame: b.frame, width: b.width, align: b.align, line_gap: b.line_gap, lines, letters });
+        let copies = block.copies.clone();
+        let letters = block.letters().chain(copies.iter().map(|c| c.1)).collect();
+        let (frame, width, align, line_gap) = (b.frame, b.width, b.align, b.line_gap);
+        b.from = Some(Origin { frame, width, align, line_gap, lines, letters, copies });
         b
     }
 
@@ -460,7 +463,7 @@ impl Style {
 
 impl PageText {
     /// Whether two pieces of text are painted in the same way.
-    fn same_paint(&self, a: usize, b: usize) -> bool {
+    pub(crate) fn same_paint(&self, a: usize, b: usize) -> bool {
         let (a, b) = (&self.shows[a], &self.shows[b]);
         a.stream == b.stream && a.state.mode == b.state.mode && a.state.settings == b.state.settings
     }

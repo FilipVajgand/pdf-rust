@@ -2,7 +2,7 @@
 
 use super::names;
 use crate::{
-    Document, Page,
+    Delta, Document, Page,
     objects::{get, get_array, get_dict, inherited, is_name, resolve},
 };
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
@@ -19,13 +19,20 @@ pub enum Scope {
     Shared(usize),
     /// Only for the given repeat of this source.
     Repeat(usize, usize),
+    /// Added or changed for the given page of the document.
+    New(usize, usize),
 }
 
 impl Scope {
     pub fn source(self) -> usize {
         match self {
-            Self::Shared(s) | Self::Repeat(s, _) => s,
+            Self::Shared(s) | Self::Repeat(s, _) | Self::New(s, _) => s,
         }
+    }
+
+    /// For things that all repeats of a page have in common.
+    fn shared(self) -> Self {
+        if let Self::New(..) = self { self } else { Self::Shared(self.source()) }
     }
 }
 
@@ -38,6 +45,7 @@ pub struct Original<'a> {
 
 pub struct Placed<'a> {
     page: &'a Page,
+    delta: Option<&'a Delta>,
     pub scope: Scope,
     id: ObjectId,
 }
@@ -53,11 +61,11 @@ pub struct Copier<'a> {
 }
 
 impl<'a> Copier<'a> {
-    pub fn new(document: &'a Document) -> Self {
+    pub fn new(document: &'a Document, deltas: &'a [Option<Arc<Delta>>]) -> Self {
         let mut out = lopdf::Document::with_version("1.7");
         let (mut sources, mut pages) = (Vec::<Original>::new(), vec![]);
         let mut known = HashMap::new();
-        for page in &document.pages {
+        for (page, delta) in document.pages.iter().zip(deltas) {
             let source = *known.entry(Arc::as_ptr(&page.source)).or_insert_with(|| {
                 sources.push(Original::new(&page.source.doc));
                 sources.len() - 1
@@ -68,7 +76,7 @@ impl<'a> Copier<'a> {
             let id = out.new_object_id();
             let placed = sources[source].placed.entry(page.source.page_ids[page.index]).or_default();
             placed.push((placed.len(), id));
-            pages.push(Placed { page, scope: Scope::Repeat(source, placed.len() - 1), id });
+            pages.push(Placed { page, delta: delta.as_deref(), scope: Scope::Repeat(source, placed.len() - 1), id });
         }
         Self { out, sources, pages, fields: HashSet::new(), ids: HashMap::new(), queue: vec![] }
     }
@@ -79,29 +87,41 @@ impl<'a> Copier<'a> {
         self.pages.iter().map(|p| p.scope).filter(|s| seen.insert(*s)).collect()
     }
 
-    pub fn original_page(&self, page: usize) -> Option<&'a Dictionary> {
-        let page = self.pages[page].page;
-        page.source.doc.get_dictionary(page.source.page_ids[page.index]).ok()
+    /// The page as it was, or as it is after changes. Its references are still those of its own file.
+    pub fn old_page(&self, page: usize) -> Option<&'a Dictionary> {
+        let Placed { page, delta, .. } = self.pages[page];
+        match delta {
+            Some(delta) => delta.objects.get(&delta.page)?.as_dict().ok(),
+            None => page.source.doc.get_dictionary(page.source.page_ids[page.index]).ok(),
+        }
+    }
+
+    fn object(&self, scope: Scope, old: ObjectId) -> Option<&'a Object> {
+        match scope {
+            Scope::New(_, page) => self.pages[page].delta?.objects.get(&old),
+            scope => self.sources[scope.source()].doc.get_object(old).ok(),
+        }
     }
 
     /// Writes page number `page` and returns its id.
     pub fn page(&mut self, page: usize, tree: ObjectId) -> ObjectId {
-        let Placed { page: placed, scope, id } = self.pages[page];
+        let Placed { page: placed, delta, scope, id } = self.pages[page];
+        let own = if delta.is_some() { Scope::New(scope.source(), page) } else { scope.shared() };
         let doc = self.sources[scope.source()].doc;
         let mut new = dictionary! { "Type" => "Page", "Parent" => tree };
-        if let Some(old) = self.original_page(page) {
+        if let Some(old) = self.old_page(page) {
             for (key, value) in old.iter() {
                 match key.as_slice() {
                     b"Type" | b"Parent" | b"Rotate" | b"Annots" | b"Resources" | b"MediaBox" | b"CropBox" => {}
                     // Leftovers that can hold the old look or text of the page.
                     b"Thumb" | b"PieceInfo" | b"B" | b"StructParents" => {}
-                    b"Contents" => new.set(key.clone(), self.copy(Scope::Shared(scope.source()), value)),
+                    b"Contents" => new.set(key.clone(), self.copy(own, value)),
                     _ => new.set(key.clone(), self.copy(scope, value)),
                 }
             }
             for key in [&b"Resources"[..], b"MediaBox", b"CropBox"] {
                 if let Some(value) = inherited(doc, old, key) {
-                    new.set(key, self.copy(Scope::Shared(scope.source()), value));
+                    new.set(key, self.copy(own, value));
                 }
             }
             let annotations = self.annotations(scope, old);
@@ -195,7 +215,7 @@ impl<'a> Copier<'a> {
                 b"StructParent" | b"StructParents" | b"PieceInfo" => continue,
                 b"Dest" => self.destination(scope, value),
                 b"D" if goes_to_page => self.destination(scope, value),
-                b"Resources" | b"DR" => Some(self.copy(Scope::Shared(scope.source()), value)),
+                b"Resources" | b"DR" => Some(self.copy(scope.shared(), value)),
                 _ => Some(self.copy(scope, value)),
             };
             if let Some(value) = value {
@@ -210,10 +230,15 @@ impl<'a> Copier<'a> {
         if let Some(page) = self.placed(scope, old) {
             return Some(page);
         }
-        let doc = self.sources[scope.source()].doc;
-        let object = doc.get_object(old).ok()?;
+        let scope = match scope {
+            // Changes also refer to things that are in the file.
+            Scope::New(source, _) if self.object(scope, old).is_none() => Scope::Shared(source),
+            scope => scope,
+        };
+        let object = self.object(scope, old)?;
         let scope = match object {
             Object::Null => return None,
+            _ if matches!(scope, Scope::New(..)) => scope,
             // Pages that aren't in the document, and the old file's page list.
             Object::Dictionary(d) if [&b"Page"[..], b"Pages", b"Catalog"].iter().any(|t| d.has_type(t)) => return None,
             Object::Stream(_) => Scope::Shared(scope.source()),
@@ -230,7 +255,7 @@ impl<'a> Copier<'a> {
     pub fn finish(&mut self) {
         while let Some((scope, old, new)) = self.queue.pop() {
             let doc = self.sources[scope.source()].doc;
-            let Ok(object) = doc.get_object(old) else { continue };
+            let Some(object) = self.object(scope, old) else { continue };
             let copied = match object {
                 Object::Dictionary(d) if is_name(doc, d, b"Subtype", b"Widget") && is_signed(doc, d) => {
                     // The signature no longer matches the file, so only its picture stays.

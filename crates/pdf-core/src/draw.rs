@@ -1,10 +1,13 @@
 //! Turning pages into pictures.
 
-use crate::{Page, installed};
+use crate::{Document, Page, installed, to_bytes};
 use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{InterpreterSettings, font::FontQuery},
-    hayro_syntax::page::{Page as PdfPage, Rotation},
+    hayro_syntax::{
+        Pdf,
+        page::{Page as PdfPage, Rotation},
+    },
     render_into,
     vello_cpu::{
         Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit, color::palette::css::WHITE, kurbo::Affine,
@@ -59,6 +62,20 @@ impl Page {
         &self.source.pdf.pages()[self.index]
     }
 
+    /// A file with just this page as it looks now, or `None` if it looks like in its own file. It's made in
+    /// the same way as a saved file, so both always look the same.
+    fn changed(&self) -> Result<Option<&Pdf>, DrawError> {
+        if self.delta().map_err(|_| DrawError::Failed)?.is_none() {
+            return Ok(None);
+        }
+        let make = || {
+            let bytes = to_bytes(&Document { pages: vec![Arc::new(self.clone())] }).map_err(|_| DrawError::Failed)?;
+            let file = Pdf::new(Arc::new(bytes)).map_err(|_| DrawError::Failed)?;
+            Some(file).filter(|f| f.pages().len() == 1).map(Arc::new).ok_or(DrawError::Failed)
+        };
+        self.known.file.get_or_init(make).as_ref().map(|file| Some(&**file)).map_err(|e| *e)
+    }
+
     /// Clockwise quarter turns, counting the page's own rotation.
     pub(crate) fn total_turns(&self) -> u8 {
         let own = match self.original().rotation() {
@@ -100,11 +117,13 @@ pub fn draw(page: &Page, scale: f32, part: Option<Part>) -> Result<Bitmap, DrawE
         return Err(DrawError::Size);
     }
     let to_part = Affine::translate((-(part.x as f64), -(part.y as f64))) * Affine::scale(scale) * page.to_view();
+    let changed = page.changed()?;
     guarded(|| {
+        let page = changed.map_or(page.original(), |file| &file.pages()[0]);
         let mut context = RenderContext::new(part.width as u16, part.height as u16);
         // macOS never adjusts letter shapes to the pixel grid, so neither does this.
         let settings = RenderSettings { hinting: false, ..Default::default() };
-        render_into(page.original(), &RenderCache::new(), &interpreter_settings(), &settings, &mut context, to_part);
+        render_into(page, &RenderCache::new(), &interpreter_settings(), &settings, &mut context, to_part);
         context.flush();
         let mut picture = Pixmap::new(context.width(), context.height());
         let raster = RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() };

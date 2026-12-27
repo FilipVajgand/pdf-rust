@@ -33,7 +33,9 @@ pub(super) fn compare(text: &mut PageText, glyphs: &[Glyph], page: &Page<'_>) {
 
 fn matches(text: &mut PageText, glyphs: &[Glyph], heard: &Listener, page: Rect) -> bool {
     let mut next = 0;
-    for Show { state, letters, layered, .. } in &text.shows {
+    // For each number of runs, how many instructions wrote them.
+    let mut written = vec![0];
+    for (index, Show { state, letters, layered, .. }) in text.shows.iter().enumerate() {
         // At this point, "visible" means that the engine should say something about it.
         let expected: Vec<usize> = letters.clone().filter(|&i| text.letters[i].visible).collect();
         let Some(&first) = expected.first() else { continue };
@@ -50,10 +52,11 @@ fn matches(text: &mut PageText, glyphs: &[Glyph], heard: &Listener, page: Rect) 
         }
         let run = &heard.runs[next];
         next += times;
+        written.resize(next + 1, index + 1);
         let covers = &heard.covers[heard.covers.partition_point(|c| c.after < next)..];
         for i in expected {
             let letter = &mut text.letters[i];
-            let seen = around(&corners(letter.area(), letter.matrix));
+            let seen = letter.on_page();
             let inside = |area: Rect| overlap(seen, area);
             letter.visible = !matches!(state.mode, 3 | 7)
                 && letter.matrix.is_finite()
@@ -63,6 +66,8 @@ fn matches(text: &mut PageText, glyphs: &[Glyph], heard: &Listener, page: Rect) 
             letter.color = run.color;
         }
     }
+    let painted = heard.painted.iter().filter_map(|&(runs, area)| Some((*written.get(runs)?, area)));
+    text.painted = painted.collect();
     next == heard.runs.len()
 }
 
@@ -75,6 +80,8 @@ fn overlap(a: Rect, b: Rect) -> bool {
 struct Listener {
     runs: Vec<Run>,
     covers: Vec<Cover>,
+    /// Everything that's painted besides letters and thin lines, with the number of runs before it.
+    painted: Vec<(usize, Rect)>,
     /// The box everything is currently cut to. `None` if it's another shape.
     clips: Vec<Option<Rect>>,
     /// For each group being drawn, whether it covers what's below.
@@ -124,6 +131,14 @@ impl Cover {
 }
 
 impl Listener {
+    fn paint(&mut self, area: Rect, to_page: Affine) {
+        let area = around(&corners(area, to_page));
+        let area = self.clips.last().copied().flatten().map_or(area, |clip| area.intersect(clip));
+        if area.width() > 1.0 && area.height() > 1.0 {
+            self.painted.push((self.runs.len(), area));
+        }
+    }
+
     fn cover(&mut self, area: Rect, to_page: Affine, solid: bool) {
         let edges = corners(area, to_page);
         let clip = self.clips.last().copied().unwrap_or(Some(Rect::new(-1e9, -1e9, 1e9, 1e9)));
@@ -143,6 +158,9 @@ impl<'a> Device<'a> for Listener {
     }
 
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        if !matches!(mode, DrawMode::Stroke(_)) {
+            self.paint(path.control_box(), props.transform);
+        }
         let solid = props.soft_mask.is_none()
             && props.blend_mode == BlendMode::Normal
             && color(&props.paint).is_some_and(|c| c[3] == 255);
@@ -157,7 +175,9 @@ impl<'a> Device<'a> for Listener {
             let see_through =
                 dict.contains_key("SMask") || dict.contains_key("Mask") || dict.contains_key("SMaskInData");
             let solid = !see_through && props.soft_mask.is_none() && props.blend_mode == BlendMode::Normal;
-            self.cover(Rect::new(0.0, 0.0, raster.width() as f64, raster.height() as f64), props.transform, solid);
+            let area = Rect::new(0.0, 0.0, raster.width() as f64, raster.height() as f64);
+            self.paint(area, props.transform);
+            self.cover(area, props.transform, solid);
         }
     }
 

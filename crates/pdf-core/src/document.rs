@@ -1,8 +1,9 @@
 //! The list of pages being worked on, and undo.
 
-use crate::Source;
+use crate::{Delta, DrawError, Edit, EditError, Source};
+use hayro::hayro_syntax::Pdf;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -26,6 +27,23 @@ pub struct Page {
     pub index: usize,
     /// Clockwise quarter turns, on top of the page's own rotation.
     pub turns: u8,
+    edits: Vec<Arc<Edit>>,
+    pub(crate) known: Known,
+}
+
+/// What was already worked out from a page's changes.
+#[derive(Clone, Default)]
+pub(crate) struct Known {
+    pub delta: OnceLock<Result<Option<Arc<Delta>>, EditError>>,
+    /// A file with just this page.
+    pub file: OnceLock<Result<Arc<Pdf>, DrawError>>,
+}
+
+impl Page {
+    /// The changes to it. The last ones are on top.
+    pub fn edits(&self) -> &[Arc<Edit>] {
+        &self.edits
+    }
 }
 
 /// The pages in order. Copying one is cheap, which is what undo relies on.
@@ -39,7 +57,15 @@ impl Document {
     pub fn insert(&mut self, at: usize, source: &Arc<Source>) -> Vec<PageId> {
         let at = at.min(self.pages.len());
         let new: Vec<_> = (0..source.page_ids.len())
-            .map(|index| Arc::new(Page { id: PageId::next(), source: source.clone(), index, turns: 0 }))
+            .map(|index| Page {
+                id: PageId::next(),
+                source: source.clone(),
+                index,
+                turns: 0,
+                edits: vec![],
+                known: Known::default(),
+            })
+            .map(Arc::new)
             .collect();
         let ids = new.iter().map(|p| p.id).collect();
         self.pages.splice(at..at, new);
@@ -65,6 +91,17 @@ impl Document {
             let page = Arc::make_mut(page);
             page.turns = (page.turns as i8 + quarter_turns).rem_euclid(4) as u8;
         }
+    }
+
+    /// Replaces change number `slot` of a page, or takes it away. Without a slot it's added. Returns its
+    /// number.
+    pub fn set_edit(&mut self, page: PageId, slot: Option<usize>, edit: Option<Edit>) -> usize {
+        let Some(page) = self.pages.iter_mut().find(|p| p.id == page) else { return 0 };
+        let page = Arc::make_mut(page);
+        page.known = Known::default();
+        let slot = slot.unwrap_or(page.edits.len()).min(page.edits.len());
+        page.edits.splice(slot..(slot + 1).min(page.edits.len()), edit.map(Arc::new));
+        slot
     }
 
     /// A document with just these pages.

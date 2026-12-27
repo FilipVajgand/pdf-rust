@@ -125,7 +125,8 @@ fn renamed_font(name: &str, really: &str) -> PageFonts {
     let content = format!("BT /F1 12 Tf 20 100 Td <{hex}> Tj ET");
     built(PdfBuilder::new().page_with(300.0, 200.0, &content, |doc, page| {
         let mut new = NewObjects::after(doc.max_id);
-        let font = e.finish(&mut new);
+        let font = new.reserve();
+        e.finish(font, &mut new);
         for (id, mut object) in new.objects {
             if let Ok(dict) = object.as_dict_mut() {
                 for key in ["BaseFont", "FontName"] {
@@ -329,7 +330,8 @@ fn embedded_page(name: &str, text: &str) -> (Vec<u8>, usize) {
     let mut size = 0;
     let page = PdfBuilder::new().page_with(600.0, 200.0, &content, |doc, page| {
         let mut new = NewObjects::after(doc.max_id);
-        let font = e.finish(&mut new);
+        let font = new.reserve();
+        e.finish(font, &mut new);
         for (id, object) in new.objects {
             size += object.as_stream().map_or(0, |s| s.content.len());
             doc.max_id = doc.max_id.max(id.0);

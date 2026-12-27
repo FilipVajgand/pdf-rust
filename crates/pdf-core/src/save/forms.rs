@@ -10,7 +10,7 @@ pub fn choose(copier: &mut Copier) {
     for page in 0..copier.pages.len() {
         let scope = copier.pages[page].scope;
         let doc = copier.sources[scope.source()].doc;
-        let Some(dict) = copier.original_page(page) else { continue };
+        let Some(dict) = copier.old_page(page) else { continue };
         for annotation in get_array(doc, dict, b"Annots") {
             let (Ok(id), Ok(widget)) = (annotation.as_reference(), resolve(doc, annotation).as_dict()) else {
                 continue;

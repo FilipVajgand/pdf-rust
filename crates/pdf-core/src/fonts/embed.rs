@@ -38,8 +38,8 @@ impl Embedded {
         Some(bytes)
     }
 
-    /// Adds the font to a file. Text refers to it by the returned object.
-    pub fn finish(self, new: &mut NewObjects) -> ObjectId {
+    /// Adds the font to a file as object `id`.
+    pub fn finish(self, id: ObjectId, new: &mut NewObjects) {
         let face = &self.font.face;
         let about = installed().face(self.id);
         let scale = 1000.0 / f64::from(face.units_per_em());
@@ -100,14 +100,15 @@ impl Embedded {
         let mut table = Stream::new(Dictionary::new(), to_unicode(&self.texts));
         _ = table.compress();
         let table = new.add(table);
-        new.add(dictionary! {
+        let font = dictionary! {
             "Type" => "Font",
             "Subtype" => "Type0",
             "BaseFont" => if kind == "CIDFontType0" { format!("{name}-Identity-H") } else { name },
             "Encoding" => "Identity-H",
             "DescendantFonts" => vec![inner.into()],
             "ToUnicode" => table,
-        })
+        };
+        new.objects.insert(id, font.into());
     }
 }
 
