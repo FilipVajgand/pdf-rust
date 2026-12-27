@@ -13,6 +13,8 @@ pub struct Look {
     pub desk: Hsla,
     /// Behind the tools and the page list.
     pub bar: Hsla,
+    /// Behind menus and lists that pop up.
+    pub popup: Hsla,
     pub line: Hsla,
     pub text: Hsla,
     pub faint: Hsla,
@@ -27,6 +29,7 @@ impl Look {
         Self {
             desk: c(0xE3E5E9, 0x17181B),
             bar: c(0xF6F6F8, 0x242529),
+            popup: c(0xFFFFFF, 0x2F3036),
             line: c(0xD6D8DD, 0x36383E),
             text: c(0x1C1E22, 0xECEDEF),
             faint: c(0x6A6F78, 0x989CA5),
@@ -36,9 +39,14 @@ impl Look {
     }
 }
 
-/// Matches the controls to the Mac's current setting and to the colours above.
+/// Follows the Mac's current setting.
 pub fn apply(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
+    match_controls(cx);
+}
+
+/// Gives the controls the colours above.
+pub fn match_controls(cx: &mut App) {
     let look = Look::of(cx);
     Theme::update(cx, |theme| {
         theme.font_size = px(14.);
@@ -52,8 +60,13 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         theme.colors.button_primary_active = active;
         theme.colors.button_primary_foreground = on_accent;
         theme.colors.ring = look.accent;
+        // Behind a tool that's picked or switched on, and below the pointer.
+        theme.colors.secondary_active = look.bar.blend(look.text.opacity(0.16));
+        theme.colors.accent = look.popup.blend(look.text.opacity(0.1));
         theme.colors.background = look.bar;
         theme.colors.foreground = look.text;
+        theme.colors.popover = look.popup;
+        theme.colors.popover_foreground = look.text;
         theme.colors.title_bar = look.bar;
         theme.colors.title_bar_border = look.line;
     });

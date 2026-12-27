@@ -18,6 +18,7 @@ pub use actions::*;
 pub use dialogs::AskWhere;
 pub use editor::{Notice, TextEditor};
 pub use kept::keep_in;
+pub use look::match_controls;
 pub use page_view::{PageView, Tool};
 pub use project::Project;
 pub use sidebar::Sidebar;

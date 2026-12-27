@@ -154,6 +154,15 @@ impl Screen {
         screen
     }
 
+    /// Switches to the dark look.
+    pub fn dark(&mut self) {
+        self.cx.update(|cx| {
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+            pdf_app::match_controls(cx);
+        });
+        self.settle();
+    }
+
     /// Lets everything finish that was started.
     pub fn settle(&mut self) {
         for _ in 0..4 {

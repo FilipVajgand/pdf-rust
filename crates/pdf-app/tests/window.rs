@@ -160,6 +160,20 @@ fn the_tools_stay_where_they_are() {
 }
 
 #[test]
+fn you_can_see_which_tool_is_picked() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    for dark in [false, true] {
+        if dark {
+            s.dark();
+        }
+        let shot = s.shot(if dark { "dark" } else { "light" });
+        let grey = |x: f32| color(&shot, point(px(x), px(26.))).into_iter().map(i32::from).sum::<i32>() / 3;
+        let (bar, picked) = (grey(225.), grey(236.));
+        assert!((bar - picked).abs() >= 20, "dark: {dark}, {bar} and {picked}");
+    }
+}
+
+#[test]
 fn the_main_button_has_the_accent_color() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     let [r, g, b] = color(&s.shot("accent"), point(px(1024.), px(17.)));
