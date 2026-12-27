@@ -1,5 +1,6 @@
 //! The fonts installed on this Mac.
 
+use super::opened::Opened;
 use fontdb::{Database, ID, Style};
 use std::{
     collections::HashMap,
@@ -20,11 +21,19 @@ pub struct Face {
     pub italic: bool,
     pub mono: bool,
     normal_width: bool,
+    opened: OnceLock<Option<Opened>>,
+    /// The fonts that look most like it, best first.
+    pub(super) ranked: OnceLock<Vec<FaceId>>,
 }
 
 impl Face {
     pub fn is_bold(&self) -> bool {
         self.weight >= 600
+    }
+
+    /// macOS's own fonts for its windows, and one that only draws boxes for unknown characters.
+    fn is_hidden(&self) -> bool {
+        self.family.starts_with('.') || self.family.contains("LastResort")
     }
 }
 
@@ -56,6 +65,8 @@ impl InstalledFonts {
                     italic: f.style != Style::Normal,
                     mono: f.monospaced,
                     normal_width: f.stretch == fontdb::Stretch::Normal,
+                    opened: OnceLock::new(),
+                    ranked: OnceLock::new(),
                 })
             })
             .collect();
@@ -73,10 +84,20 @@ impl InstalledFonts {
 
     /// Family names for a font menu.
     pub fn families(&self) -> Vec<String> {
-        let mut names: Vec<_> = self.faces.iter().map(|f| &f.family).filter(|f| !f.starts_with('.')).cloned().collect();
+        let mut names: Vec<_> = self.faces.iter().filter(|f| !f.is_hidden()).map(|f| f.family.clone()).collect();
         names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
         names.dedup();
         names
+    }
+
+    /// Finds a font by the one name that no other font has.
+    pub(super) fn by_exact_name(&self, name: &str) -> Option<FaceId> {
+        self.by_postscript.get(name).copied()
+    }
+
+    /// All fonts of a family.
+    pub(super) fn family(&self, name: &str) -> &[FaceId] {
+        self.by_family.get(&simplified(name)).map_or(&[], Vec::as_slice)
     }
 
     /// Finds a font by any name a PDF might use: "Georgia-Bold", "Georgia,Bold", "ABCDEF+ArialMT",
@@ -116,6 +137,31 @@ impl InstalledFonts {
         // Safety: the file is mapped, not copied. macOS keeps system fonts read-only, and
         // replacing a user's font writes a new file instead of changing the open one.
         unsafe { db.make_shared_face_data(self.face(id).id) }
+    }
+}
+
+impl InstalledFonts {
+    /// A font to write text with, or `None` if that isn't possible or not allowed.
+    pub(crate) fn open(&self, id: FaceId) -> Option<&Opened> {
+        let open = || self.data(id).and_then(|(data, index)| Opened::new(data, index));
+        self.face(id).opened.get_or_init(open).as_ref()
+    }
+
+    /// The name people know, such as "Georgia Bold".
+    pub fn name(&self, id: FaceId) -> String {
+        let family = || self.face(id).family.clone();
+        let name = self.open(id).and_then(Opened::name).unwrap_or_else(family);
+        name.strip_suffix(" Regular").map_or(name.clone(), str::to_owned)
+    }
+
+    /// All fonts for which a check succeeds.
+    pub(crate) fn all_with(&self, check: impl Fn(&ttf_parser::Face<'_>) -> bool) -> Vec<FaceId> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = |face: &Face| {
+            let read = |data: &[u8], index| ttf_parser::Face::parse(data, index).is_ok_and(|f| check(&f));
+            !face.is_hidden() && db.with_face_data(face.id, read) == Some(true)
+        };
+        (0..self.faces.len()).filter(|&i| ok(&self.faces[i])).map(FaceId).collect()
     }
 }
 

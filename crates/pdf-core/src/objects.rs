@@ -1,6 +1,27 @@
 //! Small helpers for reading PDF objects.
 
-use lopdf::{Dictionary, Document, Object};
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::collections::BTreeMap;
+
+/// Objects that are added to a file.
+#[derive(Clone, Debug)]
+pub struct NewObjects {
+    last: u32,
+    pub objects: BTreeMap<ObjectId, Object>,
+}
+
+impl NewObjects {
+    /// They get the numbers after this one.
+    pub fn after(last: u32) -> Self {
+        Self { last, objects: BTreeMap::new() }
+    }
+
+    pub fn add(&mut self, object: impl Into<Object>) -> ObjectId {
+        self.last += 1;
+        self.objects.insert((self.last, 0), object.into());
+        (self.last, 0)
+    }
+}
 
 /// Follows references until there's an actual value.
 pub fn resolve<'a>(doc: &'a Document, object: &'a Object) -> &'a Object {

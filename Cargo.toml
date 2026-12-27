@@ -12,6 +12,9 @@ hayro = "0.10"
 hayro-font = "0.6"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 fontdb = "0.24"
+harfrust = "0.12"
+subsetter = { version = "0.2", default-features = false }
+ttf-parser = "0.25"
 unicode-linebreak = "0.1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"

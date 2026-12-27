@@ -16,12 +16,18 @@ pub use blocks::{Align, Block, BlockLine};
 pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
-pub use fonts::pdf::PdfFont;
+pub use fonts::{
+    embed::Embedded,
+    may_embed,
+    page::{PageFonts, Swap},
+    pdf::{Code, PdfFont},
+};
 pub use hayro::vello_cpu::kurbo;
 pub use layout::{At, Layout, Line, Measure, layout};
 pub use letters::{
     Clip, Letter, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
 };
+pub use objects::NewObjects;
 pub use save::{SaveError, save, to_bytes, write_file};
 pub use source::{OpenError, Source};
 pub use textbox::{Char, Color, FontUse, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};

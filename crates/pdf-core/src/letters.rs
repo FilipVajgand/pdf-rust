@@ -4,10 +4,16 @@ mod listen;
 mod paths;
 mod walk;
 
-use crate::{Source, content::Op, draw::guarded, fonts::pdf::PdfFont};
+use crate::{
+    Source,
+    content::{Op, Operand},
+    draw::guarded,
+    fonts::pdf::PdfFont,
+};
 use hayro::vello_cpu::kurbo::{Affine, Point, Rect, Vec2};
 use lopdf::ObjectId;
 use std::{ops::Range, sync::Arc};
+pub(crate) use walk::codes;
 
 /// The text of one page, and the lines and boxes around it.
 #[derive(Default)]
@@ -178,7 +184,7 @@ impl Source {
     fn read_text(&self, index: usize) -> PageText {
         let page = &self.pdf.pages()[index];
         guarded(|| {
-            let (mut text, glyphs) = walk::walk(page);
+            let walk::Walk { mut text, glyphs, .. } = walk::walk(page);
             listen::compare(&mut text, &glyphs, page);
             text
         })
@@ -187,6 +193,16 @@ impl Source {
 }
 
 impl PageText {
+    /// The code of a letter, as it's in the file.
+    pub(crate) fn code_of(&self, letter: &Letter) -> &[u8] {
+        let Place { stream, op, item, start, len } = letter.place;
+        let written = match self.streams[stream].ops[op].operands.last() {
+            Some(Operand::Array(items)) => items.get(item),
+            one => one,
+        };
+        if let Some(Operand::Str(bytes)) = written { &bytes[start..start + len] } else { &[] }
+    }
+
     /// What applied to the first letter of the instruction that wrote this one.
     pub fn state_of(&self, letter: &Letter) -> &State {
         &self.shows[letter.show].state

@@ -3,7 +3,7 @@ mod common;
 use common::{PdfBuilder, bytes, to_unicode};
 use lopdf::dictionary;
 use pdf_core::{
-    Align, Layout, Measure, PageText, Source, Style, TextBox,
+    Align, FontUse, Layout, Measure, PageText, Source, TextBox,
     kurbo::{Affine, Point},
     layout,
 };
@@ -27,7 +27,7 @@ fn lines(x: f64, top: f64, texts: &[&str]) -> String {
 struct Helvetica;
 
 impl Measure for Helvetica {
-    fn advance(&self, _: &Style, text: &str) -> f64 {
+    fn advance(&self, _: FontUse, text: &str) -> f64 {
         static WIDTHS: OnceLock<HashMap<String, f64>> = OnceLock::new();
         let widths = WIDTHS.get_or_init(|| {
             let all: String = (' '..='~').filter(|c| !"()\\".contains(*c)).collect();
@@ -39,8 +39,7 @@ impl Measure for Helvetica {
 
 /// How wide some text is at size 10.
 fn width(text: &str) -> f64 {
-    let style = &boxed("x", "x").styles[0];
-    text.chars().map(|c| Helvetica.advance(style, &c.to_string()) * 10.0).sum()
+    text.chars().map(|c| Helvetica.advance(FontUse::Pdf(0), &c.to_string()) * 10.0).sum()
 }
 
 /// The box that starts with this text.
@@ -524,6 +523,7 @@ fn random_edits_keep_their_promises() {
         }
         if next < b.chars.len() { Err(format!("{next} of {} characters are placed", b.chars.len())) } else { Ok(l) }
     };
+    let edits = std::sync::atomic::AtomicUsize::new(0);
     let texts = ["2", "12 December", "a much longer text than before, ", "-", " ", "\n", "Ő", "x\n\ny", "ﬁ", ""];
     common::for_each_real_file(|name, bytes| {
         let source = Source::from_bytes(name, bytes, None).map_err(|e| format!("{e:?}"))?;
@@ -549,7 +549,8 @@ fn random_edits_keep_their_promises() {
                     if changed.text_of(after..changed.chars.len()) != b.text_of(end..b.chars.len()) {
                         return Err(failed("the rest of the text isn't the same".into()));
                     }
-                    let l = check(&changed).map_err(&failed)?;
+                    let l = check(&changed).map_err(failed)?;
+                    edits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     // Lines before the one above the change can't change.
                     let line = arrange(&b).lines.iter().take_while(|l| l.chars.end <= start).count();
                     if l.lines[..line.saturating_sub(1)] != arrange(&b).lines[..line.saturating_sub(1)] {
@@ -573,4 +574,5 @@ fn random_edits_keep_their_promises() {
         }
         Ok(())
     });
+    println!("{edits:?} edits");
 }

@@ -4,7 +4,7 @@
 //! same places as before.
 
 use crate::blocks::Align;
-use crate::textbox::{Style, TextBox, Was};
+use crate::textbox::{FontUse, Style, TextBox, Was};
 use hayro::vello_cpu::kurbo::Rect;
 use std::ops::Range;
 
@@ -19,10 +19,10 @@ const SAME: f64 = 5e-4;
 /// Knows how wide characters are.
 pub trait Measure {
     /// In font sizes.
-    fn advance(&self, style: &Style, text: &str) -> f64;
+    fn advance(&self, font: FontUse, text: &str) -> f64;
 
     /// How much further apart two characters are than their widths say, in font sizes.
-    fn kerning(&self, _style: &Style, _left: &str, _right: &str) -> f64 {
+    fn kerning(&self, _font: FontUse, _left: &str, _right: &str) -> f64 {
         0.0
     }
 }
@@ -120,7 +120,7 @@ impl<'a> Run<'a> {
         }
         let style = self.style(i);
         let usual = self.b.space.filter(|_| self.is_space(i));
-        usual.unwrap_or_else(|| self.m.advance(style, &self.b.chars[i].text)) * style.size * style.stretch
+        usual.unwrap_or_else(|| self.m.advance(self.b.font(i), &self.b.chars[i].text)) * style.size * style.stretch
     }
 
     /// The distance between the end of a character and the start of the next one.
@@ -129,9 +129,10 @@ impl<'a> Run<'a> {
         if let (true, false, Some(a), Some(b)) = (self.linked[i], space, self.originals[i], self.originals[i + 1]) {
             return b.x - a.x - a.width;
         }
-        let (style, next) = (&self.b.chars[i], &self.b.chars[i + 1]);
-        let kerning =
-            if style.style == next.style { self.m.kerning(self.style(i), &style.text, &next.text) } else { 0.0 };
+        let (this, next) = (&self.b.chars[i], &self.b.chars[i + 1]);
+        let font = self.b.font(i);
+        let same = this.style == next.style && font == self.b.font(i + 1);
+        let kerning = if same { self.m.kerning(font, &this.text, &next.text) } else { 0.0 };
         self.style(i).spacing + kerning * self.style(i).size * self.style(i).stretch
     }
 

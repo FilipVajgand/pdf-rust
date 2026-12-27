@@ -7,7 +7,7 @@ use super::{
 use crate::{
     content::{Op, Operand, read},
     draw::interpreter_settings,
-    fonts::pdf::PdfFont,
+    fonts::pdf::{Code, Form, PdfFont},
 };
 use hayro::{
     hayro_interpret::{CacheKey, InterpreterSettings, font::StandardFont},
@@ -18,7 +18,7 @@ use hayro::{
     },
     vello_cpu::kurbo::{Affine, Point, Rect, Vec2},
 };
-use hayro_font::{CharCode, Font, FontCache, FontGlyph, hayro_cmap::BfString};
+use hayro_font::{CharCode, Font, FontCache, FontGlyph, GlyphId, hayro_cmap::BfString};
 use std::{collections::HashMap, slice, sync::Arc};
 
 /// The drawing engine stops at this many drawings inside each other.
@@ -37,7 +37,7 @@ pub(super) struct Glyph {
     pub drawn: bool,
 }
 
-pub(super) fn walk(page: &Page<'_>) -> (PageText, Vec<Glyph>) {
+pub(super) fn walk<'a>(page: &Page<'a>) -> Walk<'a> {
     let mut walk = Walk {
         cache: FontCache::new(),
         settings: interpreter_settings(),
@@ -59,13 +59,45 @@ pub(super) fn walk(page: &Page<'_>) -> (PageText, Vec<Glyph>) {
             walk.annotation(index, &note, page.resources());
         }
     }
-    (walk.text, walk.glyphs)
+    walk
+}
+
+/// Everything one of the page's fonts can write: what people type, and how it's written.
+pub(crate) fn codes(page: &Page<'_>, text: &PageText, font: usize) -> HashMap<String, Code> {
+    let mut walk = walk(page);
+    let loaded = &mut walk.fonts[font];
+    // How often each code is on the page. A font can have several shapes for the same character.
+    let mut uses: HashMap<&[u8], usize> = HashMap::new();
+    for letter in text.letters.iter().filter(|l| l.font == font) {
+        *uses.entry(text.code_of(letter)).or_default() += 1;
+    }
+    let mut candidates: Vec<Vec<u8>> = uses.keys().map(|c| c.to_vec()).collect();
+    candidates.extend(loaded.all_codes());
+    candidates.sort();
+    candidates.dedup();
+    let mut best: HashMap<String, (usize, Code)> = HashMap::new();
+    for bytes in candidates {
+        let (code, known) = loaded.read(&bytes, 0);
+        let used = uses.get(&*bytes).copied().unwrap_or(0);
+        if known.text.is_empty() || code.len as usize != bytes.len() {
+            continue;
+        }
+        let Some(mut form) = loaded.form(code, &known, used > 0) else { continue };
+        if !text.fonts[font].embedded {
+            // This is the shape of whichever font stands in for it.
+            form.shape = None;
+        }
+        if best.get(&known.text).is_none_or(|b| used > b.0) {
+            best.insert(known.text, (used, Code { bytes, advance: known.advance.x, form }));
+        }
+    }
+    best.into_iter().map(|(text, (_, code))| (text, code)).collect()
 }
 
 /// A drawing's bytes, and the instructions in them.
 type Content = (Arc<[u8]>, Arc<[Op]>);
 
-struct Walk<'a> {
+pub(super) struct Walk<'a> {
     cache: FontCache<'a>,
     settings: InterpreterSettings,
     /// As in `text.fonts`.
@@ -77,12 +109,14 @@ struct Walk<'a> {
     layers: Vec<bool>,
     depth: usize,
     left: usize,
-    text: PageText,
-    glyphs: Vec<Glyph>,
+    pub text: PageText,
+    pub glyphs: Vec<Glyph>,
 }
 
 struct Loaded<'a> {
     font: Font<'a>,
+    /// What the file says about it, unless that's nothing.
+    dict: Option<Dict<'a>>,
     /// It holds symbols instead of letters.
     symbols: bool,
     codes: HashMap<CharCode, Known>,
@@ -332,7 +366,7 @@ impl<'a> Walk<'a> {
         let known = self.by_key.get(&dict.cache_key()).copied();
         let index = known.unwrap_or_else(|| {
             let font = self.cache.font(&dict, &self.settings.font_resolver, &self.settings.cmap_resolver);
-            let index = font.map(|font| self.add_font(PdfFont::new(&dict, &font), font));
+            let index = font.map(|font| self.add_font(PdfFont::new(&dict, &font), font, Some(dict.clone())));
             self.by_key.insert(dict.cache_key(), index);
             index
         });
@@ -342,15 +376,15 @@ impl<'a> Walk<'a> {
     fn stand_in(&mut self) -> Option<usize> {
         if self.stand_in.is_none() {
             let font = self.cache.standard_font(StandardFont::Helvetica, &self.settings.font_resolver);
-            self.stand_in = font.map(|font| self.add_font(PdfFont::stand_in(), font));
+            self.stand_in = font.map(|font| self.add_font(PdfFont::stand_in(), font, None));
         }
         self.stand_in
     }
 
-    fn add_font(&mut self, about: PdfFont, font: Font<'a>) -> usize {
+    fn add_font(&mut self, about: PdfFont, font: Font<'a>, dict: Option<Dict<'a>>) -> usize {
         let symbols = ["Symbol", "dings"].iter().any(|s| about.name.contains(s));
         self.text.fonts.push(about);
-        self.fonts.push(Loaded { font, symbols, codes: HashMap::new() });
+        self.fonts.push(Loaded { font, dict, symbols, codes: HashMap::new() });
         self.fonts.len() - 1
     }
 
@@ -428,6 +462,78 @@ impl Loaded<'_> {
             }
         });
         (code, known.clone())
+    }
+
+    /// Every code that could stand for something.
+    fn all_codes(&self) -> Vec<Vec<u8>> {
+        let is_composite = |d: &Dict<'_>| d.get::<Name<'_>>("Subtype").is_some_and(|n| &*n == b"Type0");
+        let Some(dict) = self.dict.as_ref().filter(|d| is_composite(d)) else {
+            return (0..=255).map(|b| vec![b]).collect();
+        };
+        // The font's table of what each code says.
+        let table = dict.get::<PdfStream<'_>>("ToUnicode").and_then(|s| s.decoded().ok());
+        let Some(table) = table else {
+            return (0..=u16::MAX).map(|c| c.to_be_bytes().to_vec()).collect();
+        };
+        let mut codes = vec![];
+        for op in read(&table) {
+            let strings = op.operands.iter().map(|o| if let Operand::Str(s) = o { s.as_slice() } else { &[] });
+            let strings: Vec<&[u8]> = strings.collect();
+            match op.name(&table) {
+                b"endbfchar" => codes.extend(strings.chunks(2).map(|entry| entry[0].to_vec())),
+                b"endbfrange" => {
+                    for entry in strings.chunks(3).filter(|e| e.len() == 3 && e[0].len() == e[1].len()) {
+                        let number = |s: &[u8]| s.iter().fold(0u32, |n, b| n << 8 | u32::from(*b));
+                        let (first, last, len) = (number(entry[0]), number(entry[1]), entry[0].len().min(4));
+                        let some = first..=last.min(first.saturating_add(0xFFFF));
+                        codes.extend(some.map(|c| c.to_be_bytes()[4 - len..].to_vec()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        codes
+    }
+
+    /// What a letter looks like, or `None` if there's nothing to draw or no width that can be trusted.
+    fn form(&self, code: CharCode, known: &Known, used: bool) -> Option<Form> {
+        let (id, width) = (self.font.map_code(code), known.advance.x);
+        if id == GlyphId::NOTDEF || width <= 0.0 || !used && !self.has_width(code) {
+            return None;
+        }
+        match self.font.glyph(id, code) {
+            FontGlyph::Outline(glyph) => {
+                let outline = glyph.outline();
+                (known.text == " " || !outline.is_empty()).then(|| Form::new(width, &outline, 1000.0))
+            }
+            FontGlyph::Type3(glyph) => glyph.program().map(|_| Form { width, shape: None }),
+        }
+    }
+
+    /// Whether the file says how wide this is. Without that, every program guesses something else.
+    fn has_width(&self, code: CharCode) -> bool {
+        let Some(dict) = &self.dict else { return true };
+        let Some(inner) = dict.get::<Array<'_>>("DescendantFonts").and_then(|a| a.iter::<Dict<'_>>().next()) else {
+            return true;
+        };
+        let by_number = dict.get::<Name<'_>>("Encoding").is_some_and(|n| &*n == b"Identity-H");
+        let Some(widths) = inner.get::<Array<'_>>("W").filter(|_| by_number) else { return true };
+        let mut items = widths.iter::<Object<'_>>();
+        while let Some(Object::Number(first)) = items.next() {
+            let first = first.as_f64() as u32;
+            let last = match items.next() {
+                Some(Object::Array(some)) => first + some.raw_iter().count() as u32,
+                Some(Object::Number(last)) => {
+                    items.next();
+                    last.as_f64() as u32 + 1
+                }
+                _ => return false,
+            };
+            if (first..last).contains(&code.value) {
+                return true;
+            }
+        }
+        false
     }
 }
 

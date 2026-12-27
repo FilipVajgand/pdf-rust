@@ -59,6 +59,8 @@ pub struct Char {
     /// Its place in `TextBox::styles`.
     pub style: usize,
     pub was: Option<Was>,
+    /// The font that writes it because the one of its style can't.
+    pub instead: Option<FontUse>,
     /// A hyphen that's only there because its word didn't fit on the line.
     pub soft: bool,
 }
@@ -247,7 +249,7 @@ impl TextBox {
     fn add_was(&mut self, text: &str, was: Was) {
         let before = self.chars.last().and_then(|c| c.was).filter(|w| w.line == was.line);
         let was = Was { place: before.map_or(0, |w| w.place + 1), ..was };
-        self.chars.push(Char { text: text.to_owned(), style: was.style, was: Some(was), soft: false });
+        self.chars.push(Char { text: text.to_owned(), style: was.style, was: Some(was), instead: None, soft: false });
     }
 
     /// The place of a style that looks the same, or a new one.
@@ -308,15 +310,16 @@ impl TextBox {
     /// what they replace, or like what's in front of them.
     pub fn replace(&mut self, range: Range<usize>, text: &str, style: Option<Style>) -> usize {
         let range = range.start.min(self.chars.len())..range.end.min(self.chars.len());
-        let around = if range.is_empty() { range.start.checked_sub(1).unwrap_or(0) } else { range.start };
         let style = match style {
             Some(style) => self.style_index(style),
-            None => self.chars.get(around).map_or(self.style, |c| c.style),
+            None => self.style_at(&range),
         };
         self.style = style;
         let text = clean(text);
-        let mut new: Vec<Char> =
-            text.graphemes(true).map(|text| Char { text: text.to_owned(), style, was: None, soft: false }).collect();
+        let mut new: Vec<Char> = text
+            .graphemes(true)
+            .map(|text| Char { text: text.to_owned(), style, was: None, instead: None, soft: false })
+            .collect();
         let end = range.start + new.len();
         // Characters that stay the same keep their letters in the file.
         let same = |(old, new): &(&Char, &Char)| old.text == new.text && old.style == new.style && !old.soft;
@@ -384,13 +387,32 @@ impl TextBox {
         }
     }
 
+    /// The font that writes a character.
+    pub fn font(&self, i: usize) -> FontUse {
+        let c = &self.chars[i];
+        c.instead.unwrap_or(self.styles[c.style].font)
+    }
+
+    /// The font that text typed here gets.
+    pub(crate) fn font_at(&self, range: &Range<usize>) -> FontUse {
+        self.styles[self.style_at(range)].font
+    }
+
+    /// The style of what's being replaced, or of what's in front of it.
+    fn style_at(&self, range: &Range<usize>) -> usize {
+        let around = if range.is_empty() { range.start.saturating_sub(1) } else { range.start };
+        self.chars.get(around).map_or(self.style, |c| c.style)
+    }
+
     /// The letter in the file, if this character still looks like it.
     pub fn original(&self, i: usize) -> Option<&Was> {
         let was = self.chars.get(i)?.was.as_ref()?;
         // Joined letters have to be typed anew unless all of their parts are still there.
         let is_part = |part: usize| {
             let other = (i + part).checked_sub(was.part).and_then(|i| self.chars.get(i));
-            let same = |w: &Was, c: &Char| w.style == c.style && w.letter == was.letter && w.part == part;
+            let same = |w: &Was, c: &Char| {
+                w.style == c.style && c.instead.is_none() && w.letter == was.letter && w.part == part
+            };
             other.is_some_and(|c| c.was.as_ref().is_some_and(|w| same(w, c)))
         };
         (0..was.parts).all(is_part).then_some(was)
@@ -469,8 +491,6 @@ impl PageText {
     /// Whether a line follows another without a space between them: in Chinese and Japanese, and after a
     /// hyphen or slash inside a word.
     fn is_unspaced(&self, line: &[usize], next: &[usize]) -> bool {
-        let is_wide =
-            |c: char| matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}');
         let (line, next) = (self.read(line), self.read(next));
         let mut end = line.trim_end().chars().rev();
         let (Some(last), Some(start)) = (end.next(), next.trim_start().chars().next()) else { return false };
@@ -486,8 +506,13 @@ impl PageText {
     }
 }
 
+/// Chinese and Japanese characters. There are no spaces between their words.
+pub(crate) fn is_wide(c: char) -> bool {
+    matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
 /// Typed or pasted text, with accents joined to their letters and only simple spaces and line breaks.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let simple = |c: char| match c {
         '\n' | '\r' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),

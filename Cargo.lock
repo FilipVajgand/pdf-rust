@@ -4553,9 +4553,12 @@ name = "pdf-core"
 version = "0.1.0"
 dependencies = [
  "fontdb 0.24.0",
+ "harfrust 0.12.0",
  "hayro",
  "hayro-font",
  "lopdf",
+ "subsetter",
+ "ttf-parser",
  "unicode-linebreak",
  "unicode-normalization",
  "unicode-segmentation",
@@ -6212,6 +6215,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "subsetter"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
+dependencies = [
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
