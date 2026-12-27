@@ -39,11 +39,11 @@ enum Need {
 }
 
 impl Stream {
-    fn name(&self, op: usize) -> &[u8] {
+    pub fn name(&self, op: usize) -> &[u8] {
         self.ops[op].name(&self.bytes)
     }
 
-    fn raw(&self, op: usize) -> &[u8] {
+    pub fn raw(&self, op: usize) -> &[u8] {
         &self.bytes[self.ops[op].range.clone()]
     }
 

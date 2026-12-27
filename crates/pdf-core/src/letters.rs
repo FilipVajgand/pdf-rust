@@ -23,6 +23,7 @@ pub struct PageText {
     /// In the order they're drawn.
     pub letters: Vec<Letter>,
     pub shapes: Vec<Shape>,
+    pub notes: Vec<Note>,
     pub fonts: Vec<PdfFont>,
     /// The part of the page that's shown.
     pub area: Rect,
@@ -174,6 +175,25 @@ pub struct Shape {
     pub ops: Range<usize>,
     /// On the page, going round.
     pub corners: [Point; 4],
+    /// Everything that's painted together with it. The next instruction does that.
+    pub(crate) outline: Range<usize>,
+    /// What applied when it was painted.
+    pub(crate) state: Arc<State>,
+    /// How many of [`PageText::shows`] are drawn before it.
+    pub(crate) after: usize,
+    /// Taking its instructions away changes nothing else.
+    pub(crate) alone: bool,
+}
+
+/// A link, or a highlight or line that another program put on top of the text.
+#[derive(Clone, Debug)]
+pub struct Note {
+    /// Its number among all the page's notes and form fields.
+    pub index: usize,
+    /// It only leads somewhere, and has no look that would have to fit.
+    pub is_link: bool,
+    /// What it covers, each as four corners in any order.
+    pub areas: Vec<[Point; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

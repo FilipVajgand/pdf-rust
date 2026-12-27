@@ -8,6 +8,7 @@ mod draw;
 mod fonts;
 mod layout;
 mod letters;
+mod marks;
 mod objects;
 mod save;
 mod source;
@@ -27,8 +28,9 @@ pub use fonts::{
 pub use hayro::vello_cpu::kurbo;
 pub use layout::{At, Layout, Line, Measure, layout};
 pub use letters::{
-    Clip, Letter, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
+    Clip, Letter, Note, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
 };
+pub use marks::{Mark, MarkKind, MarkPart};
 pub use objects::NewObjects;
 pub use save::{SaveError, save, to_bytes, write_file};
 pub use source::{OpenError, Source};

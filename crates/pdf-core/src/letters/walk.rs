@@ -1,7 +1,7 @@
 //! Follows a page's instructions the way the drawing engine does, and notes each letter on the way.
 
 use super::{
-    Clip, Letter, PageText, Place, Setting, SettingKind as Kind, Shape, Show, State, Stream, StreamKind, around,
+    Clip, Letter, Note, PageText, Place, Setting, SettingKind as Kind, Shape, Show, State, Stream, StreamKind, around,
     corners, is_upright, paths::Paths,
 };
 use crate::{
@@ -57,6 +57,7 @@ pub(super) fn walk<'a>(page: &Page<'a>) -> Walk<'a> {
     if let Some(notes) = page.raw().get::<Array<'_>>("Annots") {
         for (index, note) in notes.filter_iter::<Dict<'_>>().enumerate() {
             walk.annotation(index, &note, page.resources());
+            walk.text.notes.extend(mark(index, &note));
         }
     }
     walk
@@ -293,8 +294,20 @@ impl<'a> Walk<'a> {
 
             if let Some((fill, stroke)) = painted {
                 if fill || stroke {
-                    let found = paths.paint(fill, stroke, &s).into_iter();
-                    let shapes = found.map(|f| Shape { kind: f.kind, stream: id, ops: f.ops, corners: f.corners });
+                    let last = self.text.shapes.last().map(|shape| &shape.state).filter(|last| ***last == s);
+                    let state = last.cloned().unwrap_or_else(|| Arc::new(s.clone()));
+                    let outline = paths.start_op().unwrap_or(at)..at;
+                    let after = self.text.shows.len();
+                    let shapes = paths.paint(at, fill, stroke, &s).into_iter().map(|found| Shape {
+                        kind: found.kind,
+                        stream: id,
+                        ops: found.ops,
+                        corners: found.corners,
+                        outline: outline.clone(),
+                        state: state.clone(),
+                        after,
+                        alone: found.alone && !cutting,
+                    });
                     self.text.shapes.extend(shapes);
                 }
                 if let Some(area) = paths.clip(s.ctm).filter(|_| cutting) {
@@ -558,6 +571,27 @@ impl Loaded<'_> {
         }
         false
     }
+}
+
+/// What a link, or a highlight from another program, covers.
+fn mark(index: usize, note: &Dict<'_>) -> Option<Note> {
+    let kind = note.get::<Name<'_>>("Subtype")?;
+    let is_link = &*kind == b"Link";
+    let is_mark = is_link || matches!(&*kind, b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly");
+    if !is_mark || note.get::<u32>("F").unwrap_or(0) & HIDDEN != 0 {
+        return None;
+    }
+    let r = note.get::<PdfRect>("Rect")?;
+    let all = around(&[(r.x0, r.y0).into(), (r.x1, r.y1).into()]);
+    let numbers: Vec<f64> = note.get::<Array<'_>>("QuadPoints").map(|q| q.iter::<f64>().collect()).unwrap_or_default();
+    let four = |n: &[f64; 8]| [0, 2, 4, 6].map(|i| Point::new(n[i], n[i + 1]));
+    let mut areas: Vec<[Point; 4]> = numbers.as_chunks().0.iter().map(four).collect();
+    // Corners outside of the note's own area don't count.
+    let room = all.inflate(2.0, 2.0);
+    if areas.is_empty() || !areas.as_flattened().iter().all(|p| room.contains(*p)) {
+        areas = vec![corners(all, Affine::IDENTITY)];
+    }
+    Some(Note { index, is_link, areas })
 }
 
 fn is_form(object: &PdfStream<'_>) -> bool {

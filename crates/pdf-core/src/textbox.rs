@@ -5,7 +5,7 @@
 
 use crate::blocks::{Align, Block, is_blank};
 use crate::layout::{Measure, layout};
-use crate::{FaceId, Letter, PageText};
+use crate::{FaceId, Letter, Mark, PageText, marks};
 use hayro::vello_cpu::kurbo::{Affine, Vec2};
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
@@ -50,6 +50,8 @@ pub struct Style {
     pub color: Color,
     /// Where each letter is drawn again, to look bolder.
     pub copies: Vec<Vec2>,
+    /// Which underlines, links and so on these letters have: places in `Origin::marks`.
+    pub marks: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +117,8 @@ pub struct Origin {
     pub letters: Vec<usize>,
     /// As in `Block`: letters that were drawn twice, each with the copy below it.
     pub copies: Vec<(usize, usize)>,
+    /// Underlines, links and so on that belong to some of the letters.
+    pub marks: Vec<Mark>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,8 +237,20 @@ impl TextBox {
         let copies = block.copies.clone();
         let letters = block.letters().chain(copies.iter().map(|c| c.1)).collect();
         let (frame, width, align, line_gap) = (b.frame, b.width, b.align, b.line_gap);
-        b.from = Some(Origin { frame, width, align, line_gap, lines, letters, copies });
+        b.from = Some(Origin { frame, width, align, line_gap, lines, letters, copies, marks: vec![] });
+        let marks = marks::find(t, &mut b);
+        b.from.as_mut().expect("it was just set").marks = marks;
         b
+    }
+
+    /// Makes marks a part of the style of each character.
+    pub(crate) fn set_marks(&mut self, owned: Vec<Vec<usize>>) {
+        for (i, marks) in owned.into_iter().enumerate().filter(|(_, marks)| !marks.is_empty()) {
+            let style = Style { marks, ..self.styles[self.chars[i].style].clone() };
+            let style = self.style_index(style);
+            self.chars[i].style = style;
+            self.chars[i].was.iter_mut().for_each(|was| was.style = style);
+        }
     }
 
     fn add_letter(&mut self, letter: &Letter, was: Was) {
@@ -364,10 +380,16 @@ impl TextBox {
     }
 
     fn most_common_size(&self) -> f64 {
-        let mut count = vec![0; self.styles.len()];
-        self.chars.iter().for_each(|c| count[c.style] += 1);
-        let most = (0..count.len()).max_by_key(|&i| (count[i], usize::MAX - i)).filter(|&i| count[i] > 0);
-        self.styles[most.unwrap_or(self.style)].size
+        let mut count: Vec<(f64, usize)> = vec![];
+        for size in self.chars.iter().map(|c| self.styles[c.style].size) {
+            match count.iter_mut().find(|(known, _)| (known - size).abs() <= 1e-3 * size) {
+                Some((_, count)) => *count += 1,
+                None => count.push((size, 1)),
+            }
+        }
+        // The first one if there are several.
+        let most = count.iter().rev().max_by_key(|(_, count)| *count);
+        most.map_or(self.styles[self.style].size, |(size, _)| *size)
     }
 
     /// Holds the text at another side. The box stays where it is.
@@ -443,6 +465,7 @@ impl Style {
                 .map(|c| place(c.1) - Vec2::new(x, y))
                 .map(|p| p.to_vec2())
                 .collect(),
+            marks: vec![],
         }
     }
 
@@ -458,6 +481,7 @@ impl Style {
             && near(self.spacing, other.spacing, 1e-3 * em)
             && self.copies.len() == other.copies.len()
             && self.copies.iter().zip(&other.copies).all(|(a, b)| (*a - *b).hypot() < 0.01 * em)
+            && self.marks == other.marks
     }
 }
 

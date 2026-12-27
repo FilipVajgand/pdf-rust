@@ -6,11 +6,12 @@ use super::{
     write::{Line, matrix, number, write, write_matrix},
 };
 use crate::{
-    Color, FontUse, Setting, StreamKind, TextBox,
+    Color, FontUse, Setting, State, StreamKind, TextBox,
     blocks::is_blank,
     fonts::embed::Embedded,
     layout::{Line as TextLine, Measure, layout},
     letters::{around, corners},
+    marks::follow,
 };
 use hayro::vello_cpu::kurbo::{Affine, Point, Rect};
 use lopdf::{Object, Stream, dictionary};
@@ -45,28 +46,34 @@ impl Changes<'_> {
         kept.extend(below);
         let gone: Vec<usize> = letters.iter().copied().filter(|id| !kept.contains(id)).collect();
         let blank = |id: &usize| is_blank(&self.t.letters[*id]);
-        if pieces.iter().all(Vec::is_empty) && gone.iter().all(blank) {
+        let marks = follow(self.t, b, &lines);
+        if pieces.iter().all(Vec::is_empty) && gone.iter().all(blank) && marks.is_empty() {
             return;
         }
+        let stays = kept.iter().any(|id| !blank(id));
         self.removed.extend(gone);
 
         let old: Vec<(usize, Rect)> =
             letters.iter().map(|&id| &self.t.letters[id]).map(|l| (l.show, l.on_page())).collect();
         let new: Vec<Rect> = pieces.iter().filter_map(|line| area(b, line)).collect();
-        let mut places: Vec<(Color, Option<usize>)> = vec![];
-        for part in pieces.iter().flat_map(|l| l.chunk_by(|x, y| b.styles[x.style].color == b.styles[y.style].color)) {
-            let color = b.styles[part[0].style].color;
-            let known = places.iter().find(|p| p.0 == color).map(|p| p.1);
-            let show = known.unwrap_or_else(|| {
+        // For each colour, where its letters go, and whether that has to be on top of everything else.
+        let mut places: Vec<(Color, Option<usize>, bool)> = vec![];
+        for color in pieces.iter().flatten().map(|piece| b.styles[piece.style].color) {
+            if places.iter().all(|place| place.0 != color) {
                 let show = self.last_show(letters, color);
-                places.push((color, show));
-                show
-            });
-            match show.filter(|&show| self.can_go_after(show, &old, &new)) {
-                Some(show) => self.write_after(show, b, part),
-                None => self.write_on_top(show, b, part, &new),
+                places.push((color, show, !show.is_some_and(|show| self.can_go_after(show, &old, &new))));
             }
         }
+        let on_top = !stays && places.iter().all(|place| place.2);
+        self.marks(b, &marks, false, on_top);
+        for part in pieces.iter().flat_map(|l| l.chunk_by(|x, y| b.styles[x.style].color == b.styles[y.style].color)) {
+            let color = b.styles[part[0].style].color;
+            match places.iter().find(|place| place.0 == color) {
+                Some((_, Some(show), false)) => self.write_after(*show, b, part),
+                place => self.write_on_top(place.and_then(|place| place.1), b, part, &new),
+            }
+        }
+        self.marks(b, &marks, true, on_top);
     }
 
     /// The letters of a line that aren't in the file, or not in this place.
@@ -155,15 +162,9 @@ impl Changes<'_> {
 
     /// Writes text above everything else on the page, but painted like some other text there.
     fn write_on_top(&mut self, like: Option<usize>, b: &TextBox, part: &[Piece], areas: &[Rect]) {
-        let t = self.t;
-        let show = like.map(|show| &t.shows[show]);
-        let mut at = show.map_or(0, |show| show.stream);
-        // On the page these are shared with everything else there. In a drawing it's a copy.
-        let names_for = |changes: &mut Self, stream: usize| match stream {
-            0 => changes.take_names(0),
-            _ => Names::of(changes.source, changes.page, t, stream),
-        };
-        let mut names = names_for(self, at);
+        let show = like.map(|show| &self.t.shows[show]);
+        let stream = show.map_or(0, |show| show.stream);
+        let mut names = self.names_on_top(stream);
         let mut out = vec![];
         let mode = show.map_or(0, |show| show.state.mode);
         if mode != 0 {
@@ -172,15 +173,37 @@ impl Changes<'_> {
         write_color(&mut out, b.styles[part[0].style].color, mode);
         let ctm = show.map_or(Affine::IDENTITY, |show| show.state.ctm);
         self.write_text(&mut out, &mut names, ctm, b, part);
-        out = match show {
-            Some(show) => {
-                let moved = t.streams[at].start.ctm.inverse() * ctm;
-                self.like_at(at, Some(show.op), &show.state.settings, moved, out)
-            }
-            None => self.like_at(at, None, &[], Affine::IDENTITY, out),
+        let room = b.usual_size.max(1.0);
+        let all = areas.iter().copied().reduce(|a, b| a.union(b)).unwrap_or_default().inflate(room, room);
+        self.put_on_top(stream, show.map(|show| show.op), show.map(|show| &show.state), all, names, out);
+    }
+
+    /// The names that something on top can use if it's like something in this stream.
+    pub fn names_on_top(&mut self, stream: usize) -> Names {
+        match stream {
+            // On the page these are shared with everything else there. In a drawing it's a copy.
+            0 => self.take_names(0),
+            _ => Names::of(self.source, self.page, self.t, stream),
+        }
+    }
+
+    /// Draws something above everything else on the page, but in the same surroundings as instruction `op`
+    /// of a stream. It has to fit into `area`.
+    pub fn put_on_top(
+        &mut self,
+        stream: usize,
+        op: Option<usize>,
+        state: Option<&State>,
+        area: Rect,
+        mut names: Names,
+        mut out: Vec<u8>,
+    ) {
+        let (t, mut at) = (self.t, stream);
+        out = match state {
+            Some(state) => self.like_at(at, op, &state.settings, t.streams[at].start.ctm.inverse() * state.ctm, out),
+            None => self.like_at(at, op, &[], Affine::IDENTITY, out),
         };
         // A drawing has names and settings of its own, so this becomes a drawing too.
-        let all = areas.iter().copied().reduce(|a, b| a.union(b)).unwrap_or_default();
         loop {
             let (parent, op) = match t.streams[at].kind {
                 StreamKind::Page => break,
@@ -188,8 +211,7 @@ impl Changes<'_> {
                 StreamKind::Annotation { .. } => (0, None),
             };
             let (outside, inside) = (t.streams[parent].start.ctm, t.streams[at].start.ctm);
-            let room = b.usual_size.max(1.0);
-            let room = inside.inverse().transform_rect_bbox(all.inflate(room, room));
+            let room = inside.inverse().transform_rect_bbox(area.inflate(0.1, 0.1));
             let dict = dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Form",
@@ -198,7 +220,7 @@ impl Changes<'_> {
                 "Resources" => names.dict,
             };
             let form = self.new.add(Stream::new(dict, out));
-            names = names_for(self, parent);
+            names = self.names_on_top(parent);
             let mut draw = vec![];
             write(&mut draw, "Do", vec![Object::Name(names.add(&self.source.doc, b"XObject", form))]);
             out = self.like_at(parent, op, &t.streams[at].around, Affine::IDENTITY, draw);

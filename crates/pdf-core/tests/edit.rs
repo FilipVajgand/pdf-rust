@@ -2,170 +2,13 @@
 
 mod common;
 
-use common::{PdfBuilder, for_each_real_file, poppler_text, text_page};
+use common::{PdfBuilder, editing::*, for_each_real_file, poppler_text, text_page};
 use lopdf::{Dictionary, Object, Stream, dictionary};
 use pdf_core::{
-    Bitmap, Color, Document, Edit, FontUse, PageFonts, PageId, PageText, Source, Style, TextBox, draw, installed,
-    kurbo::{Affine, Point, Rect, Vec2},
+    Color, Document, Edit, FontUse, PageFonts, PageText, Source, Style, TextBox, draw, installed,
+    kurbo::{Affine, Vec2},
     layout, to_bytes,
 };
-use std::{path::Path, sync::Arc};
-
-const SCALE: f64 = 2.0;
-
-fn sample(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files").join(name)).unwrap()
-}
-
-/// A document, its first page, and the fonts to change it with.
-struct Open {
-    d: Document,
-    ids: Vec<PageId>,
-    f: PageFonts,
-}
-
-fn open(bytes: Vec<u8>) -> Open {
-    let source = Source::from_bytes("test.pdf", bytes, None).unwrap();
-    let mut d = Document::default();
-    let ids = d.insert(0, &source);
-    Open { d, ids, f: PageFonts::new(&source, 0) }
-}
-
-impl Open {
-    fn boxed(&self, start: &str) -> TextBox {
-        let boxes = self.f.text().blocks().into_iter().map(|b| TextBox::from_block(self.f.text(), &b));
-        let all: Vec<TextBox> = boxes.collect();
-        let texts: Vec<String> = all.iter().map(TextBox::text).collect();
-        all.into_iter().find(|b| b.text().starts_with(start)).unwrap_or_else(|| panic!("{start:?} isn't in {texts:?}"))
-    }
-
-    fn put(&self, b: &TextBox) -> Document {
-        let mut d = self.d.clone();
-        d.set_edit(self.ids[0], None, Some(Edit::Text(b.clone())));
-        d
-    }
-}
-
-/// Replaces the first `old` with `new`, as if someone typed it.
-fn change(f: &PageFonts, b: &mut TextBox, old: &str, new: &str) {
-    let text: String = b.chars.iter().map(|c| c.text.as_str()).collect();
-    let start = text[..text.find(old).unwrap_or_else(|| panic!("no {old:?} in {text:?}"))].chars().count();
-    f.type_in(b, start..start + old.chars().count(), new, None);
-}
-
-/// A letter as a person sees it: what it says and where it is.
-type Seen = (String, Point);
-
-fn seen(t: &PageText) -> Vec<Seen> {
-    let ink = t.letters.iter().filter(|l| l.visible && !l.text.trim().is_empty());
-    ink.map(|l| (l.text.clone(), l.origin())).collect()
-}
-
-/// Where the letters of a box should be on the page.
-fn expected(b: &TextBox, f: &PageFonts) -> Vec<Seen> {
-    let mut all = vec![];
-    for line in layout(b, f).lines {
-        for (i, at) in line.chars.clone().zip(&line.at) {
-            let (c, style) = (&b.chars[i], &b.styles[b.chars[i].style]);
-            // The second half of a joined letter is part of the first.
-            let was = b.original(i);
-            let half = was.is_some_and(|w| w.part > 0);
-            let letter = was.and_then(|w| w.letter).map(|id| &f.text().letters[id]);
-            if at.shown && !c.text.trim().is_empty() && !half {
-                let place = b.frame * Point::new(at.x, line.baseline - style.rise);
-                let place = letter.filter(|_| at.kept).map_or(place, |l| l.origin());
-                all.push((letter.map_or(&c.text, |l| &l.text).clone(), place));
-            }
-        }
-    }
-    all
-}
-
-/// Checks that a page has exactly these letters.
-fn compare(mut found: Vec<Seen>, mut wanted: Vec<Seen>) -> Result<(), String> {
-    let order = |a: &Seen, b: &Seen| (a.1.x + a.1.y * 1e3).total_cmp(&(b.1.x + b.1.y * 1e3));
-    found.sort_by(order);
-    wanted.sort_by(order);
-    for (text, at) in &wanted {
-        let near = found.partition_point(|f| f.1.x + f.1.y * 1e3 < at.x + at.y * 1e3 - 50.0);
-        // Marks above and below a letter may be letters of their own.
-        let here = |f: &&Seen| (f.1 - *at).hypot() < 0.02 && !f.0.is_empty() && text.starts_with(&f.0);
-        if !found[near..].iter().take(400).any(|f| here(&f)) {
-            let close: Vec<&Seen> = found.iter().filter(|f| (f.1 - *at).hypot() < 6.0).take(5).collect();
-            return Err(format!("{text:?} should be at {at:.3?}, but there's {close:?}"));
-        }
-    }
-    let count = |all: &[Seen]| all.iter().map(|l| l.0.chars().count()).sum::<usize>();
-    if count(&found) != count(&wanted) {
-        return Err(format!("{} characters instead of {}", count(&found), count(&wanted)));
-    }
-    Ok(())
-}
-
-/// The box on the page, upright, with room for what sticks out of it.
-fn area(b: &TextBox, f: &PageFonts) -> Rect {
-    // TeX's large brackets hang far below their line.
-    let is_large = |s: &Style| matches!(s.font, FontUse::Pdf(i) if f.text().fonts[i].name.starts_with("CMEX"));
-    let more = b.usual_size * if b.styles.iter().any(is_large) { 3.0 } else { 0.35 };
-    let bounds = layout(b, f).bounds.inflate(more, more);
-    b.frame.transform_rect_bbox(bounds)
-}
-
-/// Compares two pictures of a page outside of some areas.
-fn same_outside(before: &Bitmap, after: &Bitmap, page: &pdf_core::Page, areas: &[Rect]) -> Result<(), String> {
-    let areas: Vec<Rect> = areas.iter().map(|a| page.to_view().transform_rect_bbox(*a)).collect();
-    let wide = before.width as usize;
-    for (i, (a, b)) in before.bgra.chunks(4).zip(after.bgra.chunks(4)).enumerate() {
-        if a != b {
-            let at = Point::new(((i % wide) as f64 + 0.5) / SCALE, ((i / wide) as f64 + 0.5) / SCALE);
-            if !areas.iter().any(|r| r.inflate(1.0, 1.0).contains(at)) {
-                return Err(format!("the picture changed at {at:.1?}: {a:?} -> {b:?}, outside of {areas:.1?}"));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Everything a changed box must do: its letters are where they belong, all others are where they
-/// were, and the picture is the same outside of the old and new box, on screen and in the file.
-fn check(o: &Open, before: &TextBox, b: &TextBox) -> Result<Arc<Source>, String> {
-    let d = o.put(b);
-    let bytes = to_bytes(&d).map_err(|e| e.to_string())?;
-    let saved = Source::from_bytes("saved.pdf", bytes, None).map_err(|e| e.to_string())?;
-    let t = o.f.text();
-    let from = b.from.as_ref().unwrap();
-    let mine: std::collections::HashSet<usize> =
-        from.letters.iter().copied().chain(from.copies.iter().map(|c| c.1)).collect();
-    let others = t.letters.iter().enumerate().filter(|(i, l)| !mine.contains(i) && l.visible);
-    let mut wanted: Vec<Seen> =
-        others.filter(|(_, l)| !l.text.trim().is_empty()).map(|(_, l)| (l.text.clone(), l.origin())).collect();
-    wanted.extend(expected(b, &o.f));
-    // Text can also be pushed off the page.
-    let page = t.area.inset(-0.01);
-    wanted.retain(|w| page.contains(w.1));
-    let copies = saved.page_text(0);
-    if copies.letters.iter().any(|l| l.text.is_empty()) || !from.copies.is_empty() {
-        // Letters nobody can read, or drawn twice, are only checked in the picture.
-    } else {
-        let mut found = seen(&copies);
-        found.retain(|f| page.contains(f.1));
-        compare(found, wanted)?;
-    }
-    let picture = |d: &Document| draw(&d.pages[0], SCALE as f32, None).map_err(|e| e.to_string());
-    let (old, new) = (picture(&o.d)?, picture(&d)?);
-    same_outside(&old, &new, &d.pages[0], &[area(before, &o.f), area(b, &o.f)])?;
-    let mut reopened = Document::default();
-    reopened.insert(0, &saved);
-    if picture(&reopened)?.bgra != new.bgra {
-        return Err("the saved file looks different from the screen".into());
-    }
-    Ok(saved)
-}
-
-fn text_of(source: &Source, page: usize) -> String {
-    let t = source.page_text(page);
-    t.blocks().iter().map(|b| TextBox::from_block(&t, b).text() + "\n").collect()
-}
 
 #[test]
 fn one_becomes_twelve_december() {
@@ -347,6 +190,7 @@ fn arial(size: f64) -> Style {
         spacing: 0.0,
         color: Color::Rgb([200, 0, 0]),
         copies: vec![],
+        marks: vec![],
     }
 }
 
@@ -529,19 +373,6 @@ fn simple_pages_stay_simple() {
     let content = String::from_utf8(file.get_page_content(file.page_iter().next().unwrap())).unwrap();
     // "Call 1" is still the original instruction, and the rest follows in one piece.
     assert!(content.contains("(Call 1)") && content.contains("(2 now)") && content.len() < 160, "{content}");
-}
-
-fn helvetica() -> Dictionary {
-    dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" }
-}
-
-fn page(content: &str) -> Open {
-    open(PdfBuilder::new().font("F1", "Helvetica").page(500.0, 200.0, content).build())
-}
-
-fn visible(saved: &Source, text: &str) -> bool {
-    let t = saved.page_text(0);
-    t.letters.iter().filter(|l| text.contains(&l.text)).all(|l| l.visible) && text_of(saved, 0).contains(text)
 }
 
 #[test]

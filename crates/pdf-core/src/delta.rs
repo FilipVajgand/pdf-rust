@@ -3,6 +3,7 @@
 //! Drawing and saving both use these, so what's on screen is what ends up in the file. The opened file
 //! never changes: whatever looks different now is added as a new object that only this page refers to.
 
+mod marks;
 mod names;
 mod stream;
 mod text;
@@ -12,10 +13,11 @@ use crate::{
     FaceId, Page, PageFonts, PageText, Source, StreamKind, TextBox,
     draw::guarded,
     fonts::embed::Embedded,
-    objects::{NewObjects, get_array, resolve},
+    objects::{NewObjects, get_array},
 };
-use hayro::vello_cpu::kurbo::Affine;
+use hayro::vello_cpu::kurbo::{Affine, Point};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
+use marks::Painted;
 use names::Names;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -73,12 +75,15 @@ fn work_out(page: &Page) -> Result<Option<Arc<Delta>>, EditError> {
         installed: vec![],
         streams: BTreeMap::new(),
         removed: HashSet::new(),
+        painted: BTreeMap::new(),
+        notes: BTreeMap::new(),
     };
     for edit in page.edits() {
         match &**edit {
             Edit::Text(b) => changes.text(b),
         }
     }
+    changes.finish_marks();
     // Edits that change nothing leave nothing to do.
     if changes.streams.is_empty() && changes.removed.is_empty() {
         return Ok(None);
@@ -96,6 +101,10 @@ struct Changes<'a> {
     installed: Vec<(FaceId, ObjectId, Embedded)>,
     streams: BTreeMap<usize, Changed>,
     removed: HashSet<usize>,
+    /// Lines and areas that changed, by the stream and instruction that paints them.
+    painted: BTreeMap<(usize, usize), Painted>,
+    /// The areas of links that changed. `None` for those that are gone.
+    notes: BTreeMap<usize, Vec<Option<[Point; 4]>>>,
 }
 
 impl Changes<'_> {
@@ -134,14 +143,8 @@ impl Changes<'_> {
                     let mut page = doc.get_dictionary(self.page).ok()?.clone();
                     page.set("Contents", self.new.add(Stream::new(Dictionary::new(), content)));
                     page.set("Resources", changed.names.dict);
-                    if !flat.is_empty() {
-                        let mut notes = get_array(doc, &page, b"Annots").to_vec();
-                        let mut count = 0..;
-                        notes.retain(|note| {
-                            let is_note = resolve(doc, note).as_dict().is_ok();
-                            !(is_note && count.next().is_some_and(|n| flat.contains_key(&n)))
-                        });
-                        page.set("Annots", notes);
+                    if !get_array(doc, &page, b"Annots").is_empty() {
+                        page.set("Annots", self.annotations(&page, &flat));
                     }
                     let mut objects = self.new.objects;
                     objects.insert(self.page, page.into());

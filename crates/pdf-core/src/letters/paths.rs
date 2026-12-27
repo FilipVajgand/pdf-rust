@@ -18,23 +18,27 @@ struct Part {
     bounds: Rect,
     curved: bool,
     closed: bool,
+    /// It starts with an instruction of its own, not at the corner of the one before.
+    own_start: bool,
 }
 
 pub(super) struct Found {
     pub kind: ShapeKind,
     pub ops: Range<usize>,
     pub corners: [Point; 4],
+    /// As in [`Shape`](super::Shape).
+    pub alone: bool,
 }
 
 impl Paths {
     pub fn move_to(&mut self, op: usize, p: Point) {
         self.0.retain(|part| part.points.len() > 1);
-        self.start(op, p);
+        self.start(op, p, true);
     }
 
-    fn start(&mut self, op: usize, p: Point) {
+    fn start(&mut self, op: usize, p: Point, own_start: bool) {
         let bounds = Rect::from_points(p, p);
-        self.0.push(Part { ops: op..op + 1, points: vec![p], bounds, curved: false, closed: false });
+        self.0.push(Part { ops: op..op + 1, points: vec![p], bounds, curved: false, closed: false, own_start });
     }
 
     pub fn line_to(&mut self, op: usize, p: Point) {
@@ -48,7 +52,7 @@ impl Paths {
     fn extend(&mut self, op: usize, points: &[Point], curved: bool) {
         // After a finished box or loop, the next line starts at its first corner.
         if let Some(from) = self.0.last().filter(|p| p.closed).map(|p| p.points[0]) {
-            self.start(op, from);
+            self.start(op, from, false);
         }
         let Some(part) = self.0.last_mut() else { return };
         part.ops.end = op + 1;
@@ -72,7 +76,8 @@ impl Paths {
         let [x, y, w, h] = r;
         let points = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(Point::from);
         let bounds = around(&points);
-        self.0.push(Part { ops: op..op + 1, points: points.to_vec(), bounds, curved: false, closed: true });
+        let points = points.to_vec();
+        self.0.push(Part { ops: op..op + 1, points, bounds, curved: false, closed: true, own_start: true });
     }
 
     pub fn clear(&mut self) {
@@ -86,11 +91,22 @@ impl Paths {
         Some(Clip { bounds, exact })
     }
 
-    /// The lines and boxes that painting these outlines gives.
-    pub fn paint(&self, fill: bool, stroke: bool, state: &State) -> Vec<Found> {
+    /// The first of its instructions.
+    pub fn start_op(&self) -> Option<usize> {
+        self.0.first().map(|part| part.ops.start)
+    }
+
+    /// The lines and boxes that painting these outlines with instruction `op` gives.
+    pub fn paint(&self, op: usize, fill: bool, stroke: bool, state: &State) -> Vec<Found> {
         let mut found = vec![];
-        for part in &self.0 {
-            let mut add = |kind, points: [Point; 4]| found.push(Found { kind, ops: part.ops.clone(), corners: points });
+        for (i, part) in self.0.iter().enumerate() {
+            let is_last = self.0.get(i + 1).is_none_or(|next| next.own_start);
+            // Some instructions paint and also close the last outline.
+            let is_closed_here = part.ops.contains(&op) && self.0.len() > 1;
+            let one_line = fill || part.points.len() == 2;
+            let alone = part.own_start && is_last && !is_closed_here && one_line && !part.curved;
+            let mut add =
+                |kind, points: [Point; 4]| found.push(Found { kind, ops: part.ops.clone(), corners: points, alone });
             let kind = if fill { ShapeKind::Fill } else { ShapeKind::Frame };
             if part.curved {
                 // Round corners and circles count as the box around them.

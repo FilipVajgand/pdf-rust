@@ -154,7 +154,12 @@ impl<'a> Copier<'a> {
             if is_signed(doc, dict) && get(doc, dict, b"AP").is_none() {
                 continue;
             }
-            kept.push(self.copy(scope, annotation));
+            // Some programs only find links that are objects of their own.
+            let new = match self.copy(scope, annotation) {
+                Object::Dictionary(d) => self.out.add_object(d).into(),
+                other => other,
+            };
+            kept.push(new);
         }
         kept
     }

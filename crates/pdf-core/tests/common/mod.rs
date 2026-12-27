@@ -1,6 +1,8 @@
 //! Builds small PDFs for tests.
 #![allow(dead_code)]
 
+pub mod editing;
+
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
 
 pub struct PdfBuilder {

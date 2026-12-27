@@ -430,6 +430,7 @@ fn new_boxes_use_installed_fonts() {
         spacing: 0.0,
         color: Color::Rgb([0; 3]),
         copies: vec![],
+        marks: vec![],
     };
     let mut b = TextBox::new(Affine::IDENTITY, style, None);
     let (end, swaps) = f.type_in(&mut b, 0..0, "Hello Őry ☎ 你好", None);
