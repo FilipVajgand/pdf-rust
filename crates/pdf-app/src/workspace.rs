@@ -278,7 +278,8 @@ impl Workspace {
             Button::new("fit").ghost().small().w(px(56.)).label(format!("{:.0}%", zoom * 100.)).tooltip("Fit width");
         let (label, is_off) = if project.path().is_some() { ("Save", is_saved) } else { ("Save as…", false) };
         let save = Button::new("save").primary().small().label(label).disabled(is_off);
-        TitleBar::new().h(TOOLBAR).child(
+        // The window's own buttons end at 79.
+        TitleBar::new().h(TOOLBAR).pl(px(91.)).child(
             div()
                 .flex_1()
                 .min_w_0()

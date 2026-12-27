@@ -1,7 +1,7 @@
 mod common;
 
 use common::{PdfBuilder, bytes, simple, text_page};
-use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions, StringFormat, dictionary};
+use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions, Stream, StringFormat, dictionary};
 use pdf_core::{OpenError, Source};
 
 fn locked(owner: &str, user: &str, permissions: Permissions) -> Vec<u8> {
@@ -52,6 +52,22 @@ fn notices_restricted_files() {
     assert!(!s.restricted);
     let s = Source::from_bytes("a.pdf", locked("owner", "user", no_changes), Some("user")).unwrap();
     assert!(s.restricted);
+}
+
+#[test]
+fn ordinary_patterns_stay_as_they_are() {
+    for (size, step) in [(10, 10), (10, 15), (40, 10), (10, 0)] {
+        let (mut doc, _) = PdfBuilder::new().page(612.0, 792.0, "").finish();
+        doc.add_object(Stream::new(
+            dictionary! {
+                "PatternType" => 1, "BBox" => [0, 0, size, size].map(Object::from).to_vec(),
+                "XStep" => step, "YStep" => -step,
+            },
+            vec![],
+        ));
+        let file = bytes(doc);
+        assert_eq!(*Source::from_bytes("a.pdf", file.clone(), None).unwrap().bytes, file, "{size}, {step}");
+    }
 }
 
 #[test]

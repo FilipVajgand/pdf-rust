@@ -1,8 +1,9 @@
 mod common;
 
 use common::{BLACK, PdfBuilder, WHITE, open, pixel, text_page};
-use lopdf::dictionary;
+use lopdf::{Object, Stream, dictionary};
 use pdf_core::{Bitmap, Part, draw, installed, kurbo::Point};
+use std::{sync::mpsc, time::Duration};
 
 #[test]
 fn draws_a_rectangle_where_expected() {
@@ -125,6 +126,30 @@ fn broken_content_draws_without_a_crash() {
     let junk = "q q q BT /Nope 12 Tf (x) Tj [ ( ) << >> /A 1e99 0 0 1 2 3 cm 5 5 re W n /X Do BI ID EI \u{1}";
     let d = open(PdfBuilder::new().page(100.0, 100.0, junk).build());
     assert_eq!(draw(&d.pages[0], 1.0, None).unwrap().width, 100);
+}
+
+#[test]
+fn a_pattern_much_larger_than_its_steps_is_drawn_anyway() {
+    // One damaged number can ask for billions of copies on top of each other.
+    let far = 429_496_729_643_i64;
+    for area in [[0, 0, far, 10], [far, 10, 0, 0], [0, 0, 10, far], [-far, -far, 10, 10], [0, 0, far, far]] {
+        let file = PdfBuilder::new().page_with(200.0, 100.0, "/Pattern cs /P1 scn 0 0 200 100 re f", |doc, page| {
+            let pattern = dictionary! {
+                "Type" => "Pattern", "PatternType" => 1, "PaintType" => 1, "TilingType" => 1,
+                "BBox" => area.map(Object::from).to_vec(), "XStep" => 10, "YStep" => 10,
+                "Resources" => dictionary! {},
+            };
+            let pattern = doc.add_object(Stream::new(pattern, b"1 0 0 rg 0 0 5 5 re f".to_vec()));
+            page.set("Resources", dictionary! { "Pattern" => dictionary! { "P1" => pattern } });
+        });
+        let page = open(file.build()).pages[0].clone();
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(draw(&page, 1.0, None)));
+        let b = wait.recv_timeout(Duration::from_secs(5)).expect("it takes too long").unwrap();
+        for (x, y, color) in [(12.0, 97.0, [255, 0, 0]), (17.0, 97.0, WHITE), (12.0, 92.0, WHITE)] {
+            assert_eq!(pixel(&b, x, y), color, "{area:?}: {x},{y}");
+        }
+    }
 }
 
 #[test]

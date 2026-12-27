@@ -1,5 +1,4 @@
 //! Damaged files may be refused or look wrong, but they must never take the app down with them.
-//! Drawing is the one step that may take forever. The app stops waiting for it after a while.
 
 mod common;
 
@@ -11,7 +10,6 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -53,7 +51,7 @@ struct Busy {
     bytes: Vec<u8>,
 }
 
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: Duration = Duration::from_secs(10);
 
 fn keep(name: &str, bytes: &[u8]) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -84,16 +82,11 @@ fn damaged_files_never_crash_or_hang() {
                     let step = |step| {
                         *busy.lock().unwrap() = Some(Busy { step, since: Instant::now(), bytes: damaged.clone() });
                     };
-                    // The thread stays behind if it's stuck, as it would in the app.
                     let can_draw = |page: &Arc<Page>| {
-                        *busy.lock().unwrap() = None;
-                        let (page, (done, wait)) = (page.clone(), mpsc::channel());
-                        std::thread::spawn(move || {
-                            // Looking for the text comes with the same risk.
-                            page.source.page_text(page.index);
-                            done.send(draw(&page, 0.5, None).is_ok())
-                        });
-                        wait.recv_timeout(LIMIT) == Ok(true)
+                        step("text");
+                        page.source.page_text(page.index);
+                        step("draw");
+                        draw(page, 0.5, None).is_ok()
                     };
                     let what = AssertUnwindSafe(|| {
                         step("open");

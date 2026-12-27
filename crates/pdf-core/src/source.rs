@@ -97,7 +97,7 @@ impl Source {
             return Err(OpenError::Unreadable("it has no pages".into()));
         }
         let mut bytes = Arc::new(bytes);
-        if doc.was_encrypted() {
+        if shorten_patterns(&mut doc) || doc.was_encrypted() {
             bytes = Arc::new(rewrite(&mut doc)?);
         }
         let mut pdf = Pdf::new(bytes.clone()).ok().filter(|p| p.pages().len() == page_ids.len());
@@ -119,6 +119,41 @@ fn rewrite(doc: &mut Document) -> Result<Vec<u8>, OpenError> {
     let mut out = Vec::new();
     doc.save_to(&mut out)?;
     Ok(out)
+}
+
+/// Cuts patterns that are far larger than the steps they repeat in. Every step draws one more copy on top of the
+/// others, so a damaged number can ask for billions of them. Returns whether there were any.
+fn shorten_patterns(doc: &mut Document) -> bool {
+    const MOST_COPIES: f64 = 100.0;
+    let number = |o: &Object| Some(doc.dereference(o).ok()?.1.as_float().ok()? as f64);
+    let shorter = |object: &Object| {
+        let pattern = &object.as_stream().ok()?.dict;
+        if number(pattern.get(b"PatternType").ok()?)? != 1.0 {
+            return None;
+        }
+        let area = doc.dereference(pattern.get(b"BBox").ok()?).ok()?.1.as_array().ok()?;
+        let area: Vec<f64> = area.iter().filter_map(number).collect();
+        let &[x0, y0, x1, y1] = &area[..] else { return None };
+        let side = |a: f64, b: f64, step: &[u8]| {
+            let (start, end) = (a.min(b), a.max(b));
+            let step = Some(number(pattern.get(step).ok()?)?.abs()).filter(|&step| step > 0.0)?;
+            let most = MOST_COPIES * step;
+            // What's drawn is usually near the origin.
+            let start = if end - start > most { (-most / 2.0).clamp(start, end - most) } else { start };
+            Some((start, end.min(start + most)))
+        };
+        let ((left, right), (bottom, top)) = (side(x0, x1, b"XStep")?, side(y0, y1, b"YStep")?);
+        let is_shorter = right - left < (x1 - x0).abs() || top - bottom < (y1 - y0).abs();
+        is_shorter.then(|| [left, bottom, right, top].map(Object::from).to_vec())
+    };
+    let areas: Vec<_> = doc.objects.iter().filter_map(|(&id, object)| Some((id, shorter(object)?))).collect();
+    let any = !areas.is_empty();
+    for (id, area) in areas {
+        if let Some(Object::Stream(pattern)) = doc.objects.get_mut(&id) {
+            pattern.dict.set("BBox", area);
+        }
+    }
+    any
 }
 
 fn is_filled_signature(object: &Object) -> bool {

@@ -139,6 +139,16 @@ fn a_page_that_takes_too_long_says_so() {
 }
 
 #[test]
+fn the_file_name_keeps_clear_of_the_window_buttons() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    let shot = s.shot("title");
+    let empty = color(&shot, point(px(85.), px(4.)));
+    let is_empty = |x: usize| (10..42).all(|y| color(&shot, point(px(x as f32), px(y as f32))) == empty);
+    // macOS draws its three buttons there, up to 79 points from the left.
+    assert_eq!((0..200).find(|&x| !is_empty(x)).map(|x| x / 5 * 5), Some(90));
+}
+
+#[test]
 fn the_main_button_has_the_accent_color() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     let [r, g, b] = color(&s.shot("accent"), point(px(1024.), px(17.)));
