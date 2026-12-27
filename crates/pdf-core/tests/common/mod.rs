@@ -95,3 +95,19 @@ pub fn simple(name: &str, pages: usize) -> Vec<u8> {
     }
     b.build()
 }
+
+/// Opens a built file as a document.
+pub fn open(bytes: Vec<u8>) -> pdf_core::Document {
+    let mut d = pdf_core::Document::default();
+    d.insert(0, &pdf_core::Source::from_bytes("test.pdf", bytes, None).unwrap());
+    d
+}
+
+/// The colour of one pixel as red, green, blue.
+pub fn pixel(b: &pdf_core::Bitmap, x: f64, y: f64) -> [u8; 3] {
+    let i = (y as usize * b.width as usize + x as usize) * 4;
+    [b.bgra[i + 2], b.bgra[i + 1], b.bgra[i]]
+}
+
+pub const WHITE: [u8; 3] = [255; 3];
+pub const BLACK: [u8; 3] = [0; 3];

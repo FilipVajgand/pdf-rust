@@ -1,7 +1,12 @@
 //! Everything the PDF editor does that isn't a window: open, draw, edit, save.
 
 mod document;
+mod draw;
+mod fonts;
 mod source;
 
 pub use document::{Document, History, Page, PageId};
+pub use draw::{Bitmap, DrawError, Part, draw};
+pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};
+pub use hayro::vello_cpu::kurbo;
 pub use source::{OpenError, Source};

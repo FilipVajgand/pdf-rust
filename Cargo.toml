@@ -10,6 +10,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 hayro = "0.10"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
+fontdb = "0.24"
 
 # The libraries do the heavy lifting, so they're optimised even in debug builds.
 [profile.dev.package."*"]
