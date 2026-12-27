@@ -4,6 +4,7 @@ use crate::{
     TextEditor,
     editor::{Shown, larger, smaller},
     look::{BAR, Look},
+    shapes::to_hsla,
 };
 use gpui::{prelude::FluentBuilder, *};
 use gpui_component::{
@@ -175,10 +176,6 @@ impl FormatBar {
 
 fn to_rgb(color: u32) -> [u8; 3] {
     [(color >> 16) as u8, (color >> 8) as u8, color as u8]
-}
-
-fn to_hsla([r, g, b]: [u8; 3]) -> Hsla {
-    rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
 impl Render for FormatBar {

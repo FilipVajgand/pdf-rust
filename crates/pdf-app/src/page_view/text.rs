@@ -67,9 +67,9 @@ impl PageView {
         cx.notify();
     }
 
-    /// Ends editing. The text stays the way it is now.
+    /// Ends editing. The text stays the way it is now. Nothing is chosen or picked up any more.
     pub fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chosen = None;
+        (self.chosen, self.held) = (None, None);
         let Some(editor) = self.editor.take() else { return };
         self.bar.update(cx, |bar, cx| bar.follow(None, cx));
         if editor.read(cx).focus.is_focused(window) {
@@ -150,12 +150,13 @@ impl PageView {
         let now = &spot.page;
         let changed = now.edits().iter().find(|e| is_new(e, was));
         let changed = changed.or_else(|| was.edits().iter().find(|e| is_new(e, now)));
-        if let Some(Edit::Text(b)) = changed.map(|edit| &**edit) {
-            let arranged = layout(b, &PageFonts::new(&now.source, now.index));
-            let area = to_bounds(arranged.bounds, self.to_window(&spot, cx) * b.frame);
-            self.reveal(area, cx);
-            cx.notify();
-        }
+        let (area, frame) = match changed.map(|edit| &**edit) {
+            Some(Edit::Text(b)) => (layout(b, &PageFonts::new(&now.source, now.index)).bounds, b.frame),
+            Some(Edit::Item(item)) => (item.area(), item.frame),
+            None => return,
+        };
+        self.reveal(to_bounds(area, self.to_window(&spot, cx) * frame), cx);
+        cx.notify();
     }
 
     // Finding boxes
@@ -224,6 +225,9 @@ impl PageView {
         if let Some(cursor) = self.editor.as_ref().and_then(|e| e.read(cx).cursor(at)) {
             return (None, Some(cursor));
         }
+        if let Some(cursor) = self.item_cursor(at, cx) {
+            return (None, Some(cursor));
+        }
         let hover = self.box_at(at, cx);
         let cursor = hover.and_then(|hover| self.outline_of(hover, cx)).map(|(_, to_window)| text_cursor(to_window));
         (hover, cursor)
@@ -244,7 +248,9 @@ impl PageView {
     }
 
     pub(super) fn is_dragging(&self, cx: &App) -> bool {
-        self.stretch.is_some() || self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
+        self.stretch.is_some()
+            || self.is_dragging_item()
+            || self.editor.as_ref().is_some_and(|e| e.read(cx).is_dragging())
     }
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,6 +258,8 @@ impl PageView {
         let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
         if self.tool == Tool::AddText {
             self.start_box(at, window, cx);
+        } else if !is_in_editor && self.pick_up(at, window, cx) {
+            self.grab(at, cx);
         } else if event.modifiers.shift && !is_in_editor && self.choose(at, window, cx) {
             return;
         } else {
@@ -295,6 +303,11 @@ impl PageView {
                 Some(MouseButton::Left) => self.stretch_to(event.position, cx),
                 _ => self.finish_stretch(window, cx),
             }
+        } else if self.is_dragging_item() {
+            match event.pressed_button {
+                Some(MouseButton::Left) => self.drag_item(event.position, cx),
+                _ => self.drop_item(event.position, cx),
+            }
         } else if let Some(editor) = self.editor.clone()
             && editor.read(cx).is_dragging()
         {
@@ -312,6 +325,9 @@ impl PageView {
         if self.stretch.is_some() {
             self.stretch_to(at, cx);
             self.finish_stretch(window, cx);
+        } else if self.is_dragging_item() {
+            self.drag_item(at, cx);
+            self.drop_item(at, cx);
         } else if let Some(editor) = self.editor.clone().filter(|e| e.read(cx).is_dragging()) {
             editor.update(cx, |e, cx| e.release(cx));
         }
@@ -324,7 +340,7 @@ impl PageView {
         let is_text = page.has_fixed_text_at(at);
         let text = if is_text {
             "This text can't be changed. You can add text on top."
-        } else if page.is_picture() && page.edits().is_empty() {
+        } else if page.is_picture() && !page.edits().iter().any(|edit| matches!(**edit, Edit::Text(_))) {
             "This page is a picture, so there's no text that can be changed. You can add text on top."
         } else {
             return;

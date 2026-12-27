@@ -110,6 +110,7 @@ fn some_changes_of_a_page_replace_others() {
             .iter()
             .map(|edit| match &**edit {
                 Edit::Text(b) => b.usual_size,
+                Edit::Item(_) => panic!("there are only text boxes"),
             })
             .collect()
     };

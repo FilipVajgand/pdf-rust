@@ -8,12 +8,16 @@ mod delta;
 mod document;
 mod draw;
 mod fonts;
+mod items;
 mod layout;
 mod letters;
 mod marks;
+
 mod objects;
+mod picture;
 mod regroup;
 mod save;
+mod signature;
 mod source;
 mod textbox;
 
@@ -31,12 +35,16 @@ pub use fonts::{
     pdf::{Code, PdfFont},
 };
 pub use hayro::vello_cpu::kurbo;
+pub use items::{Ink, Item, What, draw_item, smooth};
 pub use layout::{At, Layout, Line, Measure, layout};
 pub use letters::{
     Clip, Letter, Note, PageText, Place, Setting, SettingKind, Shape, ShapeKind, Show, State, Stream, StreamKind,
 };
 pub use marks::{Mark, MarkKind, MarkPart};
+
 pub use objects::NewObjects;
+pub use picture::{NotAPicture, Picture};
 pub use save::{SaveError, save, to_bytes, write_file};
+pub use signature::off_paper;
 pub use source::{OpenError, Source};
 pub use textbox::{Char, Color, FontUse, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};

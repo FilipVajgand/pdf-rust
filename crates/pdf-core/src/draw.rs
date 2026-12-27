@@ -10,7 +10,12 @@ use hayro::{
     },
     render_into,
     vello_cpu::{
-        Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit, color::palette::css::WHITE, kurbo::Affine,
+        Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit,
+        color::{
+            AlphaColor, Srgb,
+            palette::css::{TRANSPARENT, WHITE},
+        },
+        kurbo::Affine,
     },
 };
 use std::{
@@ -25,7 +30,7 @@ const LARGEST: u32 = 16_384;
 pub struct Bitmap {
     pub width: u32,
     pub height: u32,
-    /// Blue, green, red, alpha. Pages are drawn on white, so alpha is always full.
+    /// Blue, green, red, alpha. Pages are drawn on white, so alpha is always full for them.
     pub bgra: Vec<u8>,
 }
 
@@ -110,8 +115,24 @@ impl Page {
 pub fn draw(page: &Page, scale: f32, part: Option<Part>) -> Result<Bitmap, DrawError> {
     let scale = scale as f64;
     let (w, h) = page.size();
-    let part =
-        part.unwrap_or(Part { x: 0, y: 0, width: (w * scale).round() as u32, height: (h * scale).round() as u32 });
+    let all = Part { x: 0, y: 0, width: (w * scale).round() as u32, height: (h * scale).round() as u32 };
+    draw_on(WHITE, page, scale, part.unwrap_or(all))
+}
+
+/// The same, but without the white paper.
+pub(crate) fn draw_clear(page: &Page, scale: f64, part: Part) -> Result<Bitmap, DrawError> {
+    let mut picture = draw_on(TRANSPARENT, page, scale, part)?;
+    // Colours come out as dark as they are transparent, and are wanted as they are.
+    for [b, g, r, a] in picture.bgra.as_chunks_mut::<4>().0 {
+        if *a > 0 {
+            let full = |c: u8| ((c as u32 * 255 + *a as u32 / 2) / *a as u32).min(255) as u8;
+            (*b, *g, *r) = (full(*b), full(*g), full(*r));
+        }
+    }
+    Ok(picture)
+}
+
+fn draw_on(paper: AlphaColor<Srgb>, page: &Page, scale: f64, part: Part) -> Result<Bitmap, DrawError> {
     let fits = |side: u32| (1..=LARGEST).contains(&side);
     if !(scale.is_finite() && scale > 0.0 && fits(part.width) && fits(part.height)) {
         return Err(DrawError::Size);
@@ -126,7 +147,7 @@ pub fn draw(page: &Page, scale: f32, part: Option<Part>) -> Result<Bitmap, DrawE
         render_into(page, &RenderCache::new(), &interpreter_settings(), &settings, &mut context, to_part);
         context.flush();
         let mut picture = Pixmap::new(context.width(), context.height());
-        let raster = RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() };
+        let raster = RasterizerSettings { target_init: TargetInit::Clear(paper), ..Default::default() };
         context.render_with(&mut picture, &mut Resources::default(), raster);
         let mut bgra = picture.data_as_u8_slice().to_vec();
         bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));

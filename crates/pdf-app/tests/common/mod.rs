@@ -7,7 +7,7 @@ pub mod pdf;
 use gpui::*;
 use pdf::PdfBuilder;
 use pdf_app::{Notice, PageView, Project, TextEditor, Workspace};
-use pdf_core::{PageId, PageText, Source, TextBox, kurbo};
+use pdf_core::{Edit, Item, PageId, PageText, Source, TextBox, kurbo};
 use std::{path::PathBuf, sync::Arc};
 
 pub struct Screen {
@@ -70,6 +70,38 @@ pub fn page(content: &str) -> PathBuf {
 
 pub fn at(x: f64, y: f64, text: &str) -> String {
     format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+pub const RED: [u8; 3] = [255, 0, 0];
+pub const BLUE: [u8; 3] = [0, 0, 255];
+
+/// A picture in one colour. The name says which kind of file it is.
+pub fn picture(name: &str, width: u32, height: u32, [r, g, b]: [u8; 3]) -> PathBuf {
+    png(name, image::RgbaImage::from_pixel(width, height, [r, g, b, 255].into()))
+}
+
+pub fn png(name: &str, image: image::RgbaImage) -> PathBuf {
+    let image = image::DynamicImage::from(image);
+    let is_photo = name.ends_with(".jpg");
+    let mut out = std::io::Cursor::new(vec![]);
+    let (image, format) = match is_photo {
+        true => (image.to_rgb8().into(), image::ImageFormat::Jpeg),
+        false => (image, image::ImageFormat::Png),
+    };
+    image.write_to(&mut out, format).unwrap();
+    file(name, out.get_ref())
+}
+
+/// The middle of a tool's button at the top, in a window that's 1100 wide.
+pub fn tool(name: &str) -> Point<Pixels> {
+    let x = match name {
+        "edit" => 44.,
+        "add" => 136.,
+        "image" => 197.,
+        "sign" => 261.,
+        _ => panic!("no {name:?}"),
+    };
+    point(px(231. + x), px(26.))
 }
 
 pub fn lines(x: f64, top: f64, texts: &[&str]) -> String {
@@ -298,6 +330,11 @@ impl Screen {
         suggested
     }
 
+    /// Answers the next dialogs that ask for files with these.
+    pub fn choose_files(&mut self, files: Vec<PathBuf>) {
+        self.cx.update(|cx| cx.set_global(pdf_app::AskWhich(Box::new(move || files.clone()))));
+    }
+
     pub fn is_open(&mut self) -> bool {
         self.cx.update_window(self.window, |_, _, _| ()).is_ok()
     }
@@ -338,6 +375,41 @@ impl Screen {
         self.cx
             .update(|cx| workspace.read(cx).sidebar.read(cx).thumbnail_bounds(id))
             .expect("the thumbnail is on screen")
+    }
+
+    // Pictures and drawings
+
+    /// What was put on a page.
+    pub fn items(&mut self, index: usize) -> Vec<Item> {
+        self.project(|p, _| {
+            let edits = p.document().pages[index].edits().iter();
+            edits.filter_map(|edit| if let Edit::Item(item) = &**edit { Some(item.clone()) } else { None }).collect()
+        })
+    }
+
+    /// Where one of them is in the window.
+    pub fn place(&mut self, index: usize, n: usize) -> Bounds<Pixels> {
+        let (id, item) = (self.page_id(index), self.items(index)[n].clone());
+        let corner = |s: &mut Self, at: kurbo::Point| {
+            s.view(|v, cx| v.position_of(id, item.frame * at, cx)).expect("the page is laid out")
+        };
+        let (a, b) = (corner(self, kurbo::Point::ZERO), corner(self, item.size.to_vec2().to_point()));
+        Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
+    }
+
+    /// Whether one is picked up. It has an outline then.
+    pub fn is_holding(&mut self) -> bool {
+        self.view(|v, _| v.held().is_some())
+    }
+
+    /// What a page looks like in the saved file.
+    pub fn saved_picture(&mut self, index: usize, scale: f32) -> image::RgbaImage {
+        let bytes = self.project(|p, _| pdf_core::to_bytes(p.document()).unwrap());
+        let mut saved = pdf_core::Document::default();
+        saved.insert(0, &Source::from_bytes("saved.pdf", bytes, None).unwrap());
+        let mut b = pdf_core::draw(&saved.pages[index], scale, None).unwrap();
+        b.bgra.chunks_mut(4).for_each(|p| p.swap(0, 2));
+        image::RgbaImage::from_raw(b.width, b.height, b.bgra).unwrap()
     }
 
     // Editing text

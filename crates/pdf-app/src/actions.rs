@@ -28,6 +28,8 @@ actions!(
         EditText,
         AddText,
         AddTextHere,
+        AddImage,
+        Sign,
         Bold,
         Italic,
         Larger,
@@ -122,7 +124,12 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Rotate Right", RotateRight),
             MenuItem::action("Delete Pages", DeletePages),
         ]),
-        Menu::new("Tools").items([MenuItem::action("Edit Text", EditText), MenuItem::action("Add Text", AddText)]),
+        Menu::new("Tools").items([
+            MenuItem::action("Edit Text", EditText),
+            MenuItem::action("Add Text", AddText),
+            MenuItem::action("Add Image…", AddImage),
+            MenuItem::action("Sign…", Sign),
+        ]),
         Menu::new("Format").items([
             MenuItem::action("Bold", Bold),
             MenuItem::action("Italic", Italic),

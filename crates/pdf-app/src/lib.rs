@@ -12,10 +12,12 @@ mod project;
 mod raster;
 mod shapes;
 mod sidebar;
+mod sign;
+mod signatures;
 mod workspace;
 
 pub use actions::*;
-pub use dialogs::AskWhere;
+pub use dialogs::{AskWhere, AskWhich};
 pub use editor::{Notice, TextEditor};
 pub use kept::keep_in;
 pub use look::match_controls;
@@ -29,14 +31,20 @@ use gpui::*;
 use gpui_component::{Root, TitleBar};
 use std::{borrow::Cow, path::PathBuf};
 
+/// macOS's own allocator keeps freed blocks for later. Those that large photos leave behind add up to gigabytes.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 gpui_kit_assets::icon_assets!(
     Icons,
     [
         Bold,
         FileOutput,
+        Image,
         Italic,
         RotateCcw,
         RotateCw,
+        Signature,
         TextAlignCenter,
         TextAlignEnd,
         TextAlignJustify,

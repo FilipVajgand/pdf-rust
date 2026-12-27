@@ -11,6 +11,7 @@ hayro-font.workspace = true
 lopdf.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
+image.workspace = true
 subsetter.workspace = true
 ttf-parser.workspace = true
 unicode-linebreak.workspace = true

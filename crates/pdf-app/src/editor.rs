@@ -309,16 +309,16 @@ impl TextEditor {
             return;
         }
         let is_mine = |(slot, edit): &(usize, &Arc<Edit>)| {
-            let Edit::Text(b) = &***edit;
+            let Edit::Text(b) = &***edit else { return false };
             match (&b.from, &self.text.from) {
                 (Some(a), Some(b)) => a.letters == b.letters,
                 (None, None) => Some(*slot) == self.slot,
                 _ => false,
             }
         };
-        let mine = page.edits().iter().enumerate().find(is_mine).map(|(slot, edit)| {
-            let Edit::Text(b) = &**edit;
-            (Some(slot), b.clone())
+        let mine = page.edits().iter().enumerate().find(is_mine).and_then(|(slot, edit)| match &**edit {
+            Edit::Text(b) => Some((Some(slot), b.clone())),
+            Edit::Item(_) => None,
         });
         let now = mine.or_else(|| Some((None, (*page.original_box(&self.text)?).clone())));
         let Some((slot, text)) = now else { return cx.emit(EditorEvent::Close) };

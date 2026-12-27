@@ -69,13 +69,16 @@ impl PageView {
         cx.notify();
     }
 
-    /// Escape: no box is chosen any more, and the tool is put away.
+    /// Escape: nothing is chosen or picked up any more, and the tool is put away.
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
-        self.chosen = None;
+        (self.chosen, self.held) = (None, None);
         self.put_tool_away(cx);
     }
 
     pub(super) fn delete_boxes(&mut self, _: &DeleteBoxes, _: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_held(cx) {
+            return;
+        }
         let Some((page, boxes)) = self.take_chosen(cx) else { return };
         // Text from the file is only gone if the page says so.
         let old = boxes.iter().filter(|b| b.text.from.is_some());
@@ -122,6 +125,10 @@ impl PageView {
         if chosen.len() > 1 && self.box_at(at, cx).is_some_and(|b| chosen.contains(&b)) {
             return;
         }
+        let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
+        if !is_in_editor && self.pick_up(at, window, cx) {
+            return;
+        }
         self.start_editing(at, window, cx);
         if let Some(editor) = &self.editor {
             window.focus(&editor.read(cx).focus.clone(), cx);
@@ -143,6 +150,9 @@ impl PageView {
                 .menu_with_enable("Join boxes (Shift-click the others first)", Box::new(JoinBoxes), false);
         }
         let menu = menu.action_context(self.focus.clone());
+        if self.held.is_some() {
+            return menu.menu("Delete", Box::new(DeleteBoxes));
+        }
         let count = self.chosen_boxes(cx).len();
         if count == 0 {
             return if self.asked_at.is_some() { menu.menu("Add text", Box::new(AddTextHere)) } else { menu };

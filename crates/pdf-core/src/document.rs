@@ -2,8 +2,9 @@
 
 use crate::{Delta, DrawError, Edit, EditError, Source};
 use hayro::hayro_syntax::Pdf;
+use lopdf::{Object, dictionary};
 use std::sync::{
-    Arc, OnceLock,
+    Arc, LazyLock, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -40,6 +41,42 @@ pub(crate) struct Known {
 }
 
 impl Page {
+    /// Each side of the empty page.
+    pub(crate) const EMPTY_SIDE: f64 = 1000.0;
+
+    /// A page with nothing on it, for drawing something alone.
+    pub(crate) fn empty() -> Self {
+        static FILE: LazyLock<Arc<Source>> = LazyLock::new(|| {
+            let mut file = lopdf::Document::with_version("1.7");
+            let tree = file.new_object_id();
+            let side = Object::from(Page::EMPTY_SIDE);
+            let area = vec![0.into(), 0.into(), side.clone(), side];
+            let page = file.add_object(dictionary! { "Type" => "Page", "Parent" => tree, "MediaBox" => area });
+            file.set_object(tree, dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] });
+            let root = file.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+            file.trailer.set("Root", root);
+            let mut bytes = vec![];
+            file.save_to(&mut bytes).expect("writing to memory can't fail");
+            Source::from_bytes("", bytes, None).expect("this file is fine")
+        });
+        Self { id: PageId::next(), source: FILE.clone(), index: 0, turns: 0, edits: vec![], known: Known::default() }
+    }
+
+    /// The same page with something more on top.
+    pub(crate) fn with(mut self, edit: Edit) -> Self {
+        self.edits.push(Arc::new(edit));
+        self.known = Known::default();
+        self
+    }
+
+    /// The same page without one of its changes.
+    pub fn without(&self, slot: usize) -> Self {
+        let mut page = self.clone();
+        page.edits.remove(slot);
+        page.known = Known::default();
+        page
+    }
+
     /// The changes to it. The last ones are on top.
     pub fn edits(&self) -> &[Arc<Edit>] {
         &self.edits
@@ -159,6 +196,7 @@ impl History {
     pub fn change(&mut self, join: Option<u64>, f: impl FnOnce(&mut Document)) {
         if join.is_none() || join != self.join {
             self.past.push(self.now.clone());
+            only_last_stays_ready(&mut self.past);
             self.future.clear();
             self.join = join;
         }
@@ -179,6 +217,7 @@ impl History {
         self.join = None;
         let Some(past) = self.past.pop() else { return false };
         self.future.push(std::mem::replace(&mut self.now, past));
+        only_last_stays_ready(&mut self.future);
         true
     }
 
@@ -186,6 +225,7 @@ impl History {
         self.join = None;
         let Some(future) = self.future.pop() else { return false };
         self.past.push(std::mem::replace(&mut self.now, future));
+        only_last_stays_ready(&mut self.past);
         true
     }
 
@@ -203,5 +243,17 @@ impl History {
     /// Call this once the state named by `checkpoint` is in a file.
     pub fn mark_saved(&mut self, at: Checkpoint) {
         self.saved = Some(at);
+    }
+}
+
+/// Drops what was worked out from pages that only other states than the last still have. It's needed for
+/// drawing them, but with large pictures it takes a lot of memory.
+fn only_last_stays_ready(states: &mut [State]) {
+    let Some((last, others)) = states.split_last_mut() else { return };
+    for page in others.iter_mut().flat_map(|state| &mut state.document.pages) {
+        let is_ready = page.known.delta.get().is_some() || page.known.file.get().is_some();
+        if is_ready && !last.document.pages.iter().any(|p| Arc::ptr_eq(p, page)) {
+            *page = Arc::new(Page { known: Known::default(), ..Page::clone(page) });
+        }
     }
 }

@@ -39,6 +39,11 @@ pub fn keep_in(folder: PathBuf, cx: &mut App) {
     cx.set_global(Kept { folder: Some(folder), new_text });
 }
 
+/// Where things are remembered.
+pub fn folder(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Kept>()?.folder.clone()
+}
+
 /// How the next new text starts out.
 pub fn new_text(cx: &App) -> TextLook {
     cx.try_global::<Kept>().map(|kept| kept.new_text.clone()).unwrap_or_default()

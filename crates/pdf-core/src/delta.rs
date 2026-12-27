@@ -3,6 +3,7 @@
 //! Drawing and saving both use these, so what's on screen is what ends up in the file. The opened file
 //! never changes: whatever looks different now is added as a new object that only this page refers to.
 
+mod items;
 mod marks;
 mod names;
 mod stream;
@@ -10,7 +11,7 @@ mod text;
 mod write;
 
 use crate::{
-    FaceId, Page, PageFonts, PageText, Source, StreamKind, TextBox,
+    FaceId, Item, Page, PageFonts, PageText, Source, StreamKind, TextBox,
     draw::guarded,
     fonts::embed::Embedded,
     objects::{NewObjects, get_array, resolve},
@@ -20,7 +21,7 @@ use lopdf::{Dictionary, Object, ObjectId, Stream};
 use marks::Painted;
 use names::Names;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -29,8 +30,10 @@ use write::{matrix, write};
 
 /// Something that was changed on a page or added to it.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "they're always shared")]
 pub enum Edit {
     Text(TextBox),
+    Item(Item),
 }
 
 /// What's different about a page.
@@ -40,6 +43,8 @@ pub struct Delta {
     pub page: ObjectId,
     /// The others are new. Their numbers aren't used in the file.
     pub objects: BTreeMap<ObjectId, Object>,
+    /// Those of pictures are the same on every page. This says which picture and which part of it.
+    pub(crate) shared: BTreeMap<ObjectId, (u64, u8)>,
 }
 
 /// The changes to a page couldn't be worked out. This is always a bug, but the app shouldn't stop for it.
@@ -77,10 +82,13 @@ fn work_out(page: &Page) -> Result<Option<Arc<Delta>>, EditError> {
         removed: HashSet::new(),
         painted: BTreeMap::new(),
         notes: BTreeMap::new(),
+        pictures: HashMap::new(),
+        shared: BTreeMap::new(),
     };
     for edit in page.edits() {
         match &**edit {
             Edit::Text(b) => changes.text(b),
+            Edit::Item(item) => changes.item(item),
         }
     }
     changes.finish_marks();
@@ -105,6 +113,9 @@ struct Changes<'a> {
     painted: BTreeMap<(usize, usize), Painted>,
     /// The areas of links that changed. `None` for those that are gone.
     notes: BTreeMap<usize, Vec<Option<[Point; 4]>>>,
+    /// The objects of pictures that are used here.
+    pictures: HashMap<u64, ObjectId>,
+    shared: BTreeMap<ObjectId, (u64, u8)>,
 }
 
 impl Changes<'_> {
@@ -148,7 +159,7 @@ impl Changes<'_> {
                     }
                     let mut objects = self.new.objects;
                     objects.insert(self.page, page.into());
-                    return Some(Delta { page: self.page, objects });
+                    return Some(Delta { page: self.page, objects, shared: self.shared });
                 }
                 StreamKind::Form { parent, op, id } => {
                     let form = self.form(index, id, changed.names, content, None)?;

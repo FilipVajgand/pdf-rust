@@ -19,6 +19,7 @@ gpui-kit-assets.workspace = true
 image.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+mimalloc.workspace = true
 objc2.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,6 @@
 //! Opening PDF files.
 
-use crate::{PageBox, PageText};
+use crate::{PageBox, PageText, Picture};
 use hayro::hayro_syntax::Pdf;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use std::{
@@ -36,6 +36,8 @@ pub struct Source {
 pub enum OpenError {
     NeedsPassword,
     WrongPassword,
+    /// It's a PNG or JPEG file.
+    Picture,
     Unreadable(String),
 }
 
@@ -44,6 +46,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::NeedsPassword => f.write_str("This PDF needs a password."),
             Self::WrongPassword => f.write_str("That password didn't open the PDF."),
+            Self::Picture => f.write_str("This is a picture. To put it in a PDF, open the PDF and drop it on a page."),
             Self::Unreadable(why) => write!(f, "This file can't be read as a PDF ({why})."),
         }
     }
@@ -80,6 +83,9 @@ impl Source {
     }
 
     fn read(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<Self, OpenError> {
+        if Picture::is_picture(&bytes) {
+            return Err(OpenError::Picture);
+        }
         // Files that only need the empty password come out of this already decrypted.
         let mut doc = Document::load_mem(&bytes)?;
         let had_password = doc.is_encrypted();

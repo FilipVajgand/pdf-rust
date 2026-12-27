@@ -12,7 +12,7 @@ use gpui::*;
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
 };
-use pdf_core::{Document, OpenError, Source};
+use pdf_core::{Document, Item, OpenError, PageId, Picture, Source, kurbo::Point};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -31,11 +31,16 @@ pub struct Workspace {
     is_opening: bool,
     /// The question about unsaved changes is on screen.
     is_closing: bool,
+    /// The list of signatures is on screen.
+    pub(crate) is_signing: bool,
     /// The save that's running, if any.
     saving: Option<Shared<Task<()>>>,
     /// It was said that saved copies don't ask for a password.
     knows_about_password: bool,
 }
+
+/// Screenshots of the Mac's sharp displays are as large on the page as on the screen.
+const POINTS_PER_PIXEL: f64 = 0.5;
 
 /// Every open window.
 #[derive(Default)]
@@ -79,6 +84,7 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 is_opening: false,
                 is_closing: false,
+                is_signing: false,
                 saving: None,
                 knows_about_password: false,
             }
@@ -99,6 +105,23 @@ impl Workspace {
 
     /// Adds files' pages before position `at`, or at the end.
     pub fn add_files(&mut self, files: &[PathBuf], at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.add(files, at, None, window, cx);
+    }
+
+    /// Files were dropped on the pages. PDFs go to the end, and pictures to where they were dropped.
+    fn dropped(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.view.read(cx).place_at(window.mouse_position(), cx);
+        self.add(files, None, place, window, cx);
+    }
+
+    fn add(
+        &mut self,
+        files: &[PathBuf],
+        at: Option<usize>,
+        for_pictures: Option<(PageId, Point)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if files.is_empty() {
             return;
         }
@@ -108,7 +131,7 @@ impl Workspace {
             files.iter().map(|path| (path.clone(), cx.background_spawn(read(path.clone(), None)))).collect();
         cx.spawn_in(window, async move |this, cx| {
             let count = files.len();
-            let (mut opened, mut refused) = (vec![], vec![]);
+            let (mut opened, mut pictures, mut refused) = (vec![], vec![], vec![]);
             for (path, reading) in files {
                 let mut result = reading.await;
                 while let Err(e @ (OpenError::NeedsPassword | OpenError::WrongPassword)) = &result {
@@ -120,7 +143,8 @@ impl Workspace {
                     Ok(source) => opened.push(source),
                     // You closed the question, so there's nothing to add.
                     Err(OpenError::NeedsPassword | OpenError::WrongPassword) => {}
-                    Err(e) => refused.push((path, e)),
+                    Err(OpenError::Picture) if for_pictures.is_some() => pictures.push(path),
+                    Err(e) => refused.push((path, e.to_string())),
                 }
             }
             allow_locked(&mut opened, count, cx).await;
@@ -130,9 +154,10 @@ impl Workspace {
                 opened.iter().filter_map(|s| s.path.as_deref()).for_each(|path| cx.add_recent_document(path));
             })?;
             warn_about_signed(&opened, count, cx).await;
-            if !refused.is_empty() {
-                say_refused(&refused, cx).await;
+            if let Some(place) = for_pictures {
+                put_pictures(&this, pictures, place, &mut refused, cx).await;
             }
+            say_refused(&refused, cx).await;
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
@@ -140,14 +165,24 @@ impl Workspace {
 
     /// Asks for files to add.
     pub fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(which_files("Add"));
+        let choosing = dialogs::choose_files("Add", true, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(files))) = chosen.await {
-                this.update_in(cx, |w, window, cx| w.add_files(&files, None, window, cx))?;
-            }
-            anyhow::Ok(())
+            let files = choosing.await;
+            this.update_in(cx, |w, window, cx| w.add_files(&files, None, window, cx))
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Asks for pictures and puts them on the page you're looking at.
+    fn add_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.view.read(cx).place_in_sight(cx) else { return };
+        let choosing = dialogs::choose_files("Add", true, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut refused = vec![];
+            put_pictures(&this, choosing.await, place, &mut refused, cx).await;
+            say_refused(&refused, cx).await;
+        })
+        .detach();
     }
 
     // Saving
@@ -262,21 +297,26 @@ impl Workspace {
     // What it looks like
 
     /// The tools, with their names if there's room.
-    fn tools(&self, window: &Window, cx: &App) -> Div {
+    fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (now, has_room) = (self.view.read(cx).tool(), window.viewport_size().width >= px(1000.));
-        let button = |id: &'static str, name: &'static str, icon: &str, tool: Tool, action: Box<dyn Action>| {
+        let look = |id: &'static str, name: &'static str, icon: &str, is_on: bool, action: &dyn Action| {
             let icon = Icon::default().path(format!("icons/{icon}.svg"));
-            let button = Button::new(id).ghost().small().icon(icon).selected(now == tool);
-            let button = button.tooltip_with_action(name, &*action, None);
-            let button = if has_room { button.label(name) } else { button.w(px(28.)) };
+            let button = Button::new(id).ghost().small().icon(icon).selected(is_on);
+            let button = button.tooltip_with_action(name, action, None);
+            if has_room { button.label(name) } else { button.w(px(28.)) }
+        };
+        let button = |id, name, icon: &str, is_on, action: Box<dyn Action>| {
+            let button = look(id, name, icon, is_on, &*action);
             button.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
         div()
             .flex()
             .flex_none()
             .gap_1()
-            .child(button("edit-text", "Edit text", "text-cursor", Tool::EditText, Box::new(EditText)))
-            .child(button("add-text", "Add text", "type", Tool::AddText, Box::new(AddText)))
+            .child(button("edit-text", "Edit text", "text-cursor", now == Tool::EditText, Box::new(EditText)))
+            .child(button("add-text", "Add text", "type", now == Tool::AddText, Box::new(AddText)))
+            .child(button("image", "Image", "image", false, Box::new(AddImage)))
+            .child(self.sign_button(look("sign", "Sign", "signature", self.is_signing, &Sign), cx))
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -392,9 +432,21 @@ impl Render for Workspace {
             .on_action(cx.listener(move |w, _: &ZoomToFit, _, cx| fit(w, cx)))
             .on_action(cx.listener(move |w, _: &EditText, window, cx| pick(w, Tool::EditText, window, cx)))
             .on_action(cx.listener(move |w, _: &AddText, window, cx| pick(w, Tool::AddText, window, cx)))
+            .on_action(cx.listener(|w, _: &AddImage, window, cx| w.add_image(window, cx)))
+            .on_action(cx.listener(|w, _: &Sign, window, cx| w.sign(true, window, cx)))
             .on_action(cx.listener(move |w, _: &LetGo, _, cx| let_go(w, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_drop(cx.listener(|w, files: &ExternalPaths, window, cx| w.add_files(files.paths(), None, window, cx)))
+            .on_drag_move(|e: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After a key press nothing below the pointer counts until the mouse moves, and dragging a file
+                // over the window isn't seen as that.
+                if window.last_input_was_keyboard() {
+                    let moved = e.event.clone().to_platform_input();
+                    window.defer(cx, |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
+            .on_drop(cx.listener(|w, files: &ExternalPaths, window, cx| w.dropped(files.paths(), window, cx)))
             .child(self.toolbar(window, cx))
             .child(self.body(cx).flex_1().min_h_0())
     }
@@ -426,11 +478,10 @@ pub fn open_files(files: &[PathBuf], cx: &mut App) {
 
 /// Asks which files to open.
 pub fn choose_and_open(cx: &mut App) {
-    let chosen = cx.prompt_for_paths(which_files("Open"));
+    let choosing = dialogs::choose_files("Open", true, cx);
     cx.spawn(async move |cx| {
-        if let Ok(Ok(Some(files))) = chosen.await {
-            cx.update(|cx| open_files(&files, cx));
-        }
+        let files = choosing.await;
+        cx.update(|cx| open_files(&files, cx));
     })
     .detach();
 }
@@ -458,10 +509,6 @@ pub fn quit(cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
-}
-
-fn which_files(button: &'static str) -> PathPromptOptions {
-    PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(button.into()) }
 }
 
 /// Tells you something about the text you're editing, below the pages.
@@ -520,10 +567,35 @@ async fn warn_about_signed(files: &[Arc<Source>], count: usize, cx: &mut AsyncWi
     tell(PromptLevel::Info, &text, detail, cx).await;
 }
 
+/// Reads pictures in the background and puts them on a page. The ones that can't be read are added to `refused`.
+async fn put_pictures(
+    this: &WeakEntity<Workspace>,
+    files: Vec<PathBuf>,
+    place: (PageId, Point),
+    refused: &mut Vec<(PathBuf, String)>,
+    cx: &mut AsyncWindowContext,
+) {
+    let read = |path: PathBuf| {
+        let file = std::fs::read(path).map_err(|e| e.to_string())?;
+        Picture::read(&file).map(Arc::new).map_err(|e| e.to_string())
+    };
+    let reading: Vec<_> =
+        files.into_iter().map(|path| (path.clone(), cx.background_spawn(async move { read(path) }))).collect();
+    let mut items = vec![];
+    for (path, reading) in reading {
+        match reading.await {
+            Ok(picture) => items.push((Item::picture(&picture), POINTS_PER_PIXEL)),
+            Err(why) => refused.push((path, why)),
+        }
+    }
+    let _ = this.update_in(cx, |w, window, cx| w.view.update(cx, |view, cx| view.put(items, place, window, cx)));
+}
+
 /// Says which files couldn't be opened, and why.
-async fn say_refused(files: &[(PathBuf, OpenError)], cx: &mut AsyncWindowContext) {
+pub async fn say_refused(files: &[(PathBuf, String)], cx: &mut AsyncWindowContext) {
     let (title, detail) = match files {
-        [(path, why)] => (format!("“{}” couldn't be opened.", file_name(path)), why.to_string()),
+        [] => return,
+        [(path, why)] => (format!("“{}” couldn't be opened.", file_name(path)), why.clone()),
         _ => {
             let lines: Vec<_> = files.iter().map(|(path, why)| format!("{}: {why}", file_name(path))).collect();
             (format!("{} files couldn't be opened.", files.len()), lines.join("\n"))

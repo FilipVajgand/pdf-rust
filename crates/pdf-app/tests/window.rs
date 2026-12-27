@@ -104,6 +104,18 @@ fn a_page_stays_visible_while_a_sharper_picture_is_drawn() {
 }
 
 #[test]
+fn a_drop_works_right_after_a_key_was_pressed() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    s.keys("escape");
+    s.drop_files(&[file("b.pdf", &simple("B", 1))], point(px(700.), px(400.)));
+    assert_eq!(s.order(), "a1 b1");
+    s.keys("escape");
+    let first = s.thumbnail(0);
+    s.drop_files(&[file("c.pdf", &simple("C", 1))], first.center() - point(first.size.width / 2., px(0.)));
+    assert_eq!(s.order(), "c1 a1 b1");
+}
+
+#[test]
 fn a_file_that_is_not_a_pdf_is_refused_by_name() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     s.drop_files(&[file("notes.txt", b"hello"), file("b.pdf", &simple("B", 1))], point(px(700.), px(400.)));

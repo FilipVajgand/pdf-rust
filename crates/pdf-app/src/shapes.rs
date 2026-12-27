@@ -1,7 +1,7 @@
 //! Areas and lines on pages. Text can be turned, so these can be too.
 
 use gpui::*;
-use pdf_core::kurbo::{self, Affine, Rect};
+use pdf_core::kurbo::{self, Affine, BezPath, PathEl, Rect};
 
 pub fn to_kurbo(at: Point<Pixels>) -> kurbo::Point {
     kurbo::Point::new(f32::from(at.x) as f64, f32::from(at.y) as f64)
@@ -75,6 +75,33 @@ pub fn paint_frame(area: Rect, to: Affine, width: f32, color: Hsla, window: &mut
     } else {
         path(PathBuilder::stroke(px(width)), corners(area, to), color, window);
     }
+}
+
+/// Paints a line with round ends, this many screen points thick.
+pub fn paint_line(line: &BezPath, to: Affine, width: f64, color: Hsla, window: &mut Window) {
+    let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: width as f32,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }));
+    let at = |p: kurbo::Point| to_gpui(to * p);
+    for step in line.elements() {
+        match *step {
+            PathEl::MoveTo(p) => path.move_to(at(p)),
+            PathEl::LineTo(p) => path.line_to(at(p)),
+            PathEl::QuadTo(a, p) => path.curve_to(at(p), at(a)),
+            PathEl::CurveTo(a, b, p) => path.cubic_bezier_to(at(p), at(a), at(b)),
+            PathEl::ClosePath => path.close(),
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+pub fn to_hsla([r, g, b]: [u8; 3]) -> Hsla {
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
 pub fn paint_dot(at: Point<Pixels>, radius: f64, color: Hsla, window: &mut Window) {

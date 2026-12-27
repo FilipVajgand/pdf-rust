@@ -2,6 +2,7 @@
 
 mod add;
 mod choose;
+mod items;
 mod text;
 
 pub use add::Tool;
@@ -57,6 +58,8 @@ pub struct PageView {
     stretch: Option<add::Stretch>,
     /// Boxes that were chosen with Shift.
     chosen: Option<choose::Chosen>,
+    /// The picture or drawing that's picked up.
+    held: Option<items::Held>,
     /// Where the last right click was.
     asked_at: Option<(PageId, kurbo::Point)>,
     /// Pages of which you know why some text can't be changed.
@@ -83,12 +86,17 @@ struct Scene {
     hover: Option<(kurbo::Rect, Affine)>,
     /// The same for boxes that are chosen, and for a new one that's being dragged out.
     chosen: Vec<(kurbo::Rect, Affine)>,
+    held: Option<items::HeldScene>,
     hitbox: Hitbox,
 }
 
 impl PageView {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        cx.observe(&project, |view: &mut Self, _, cx| {
+            view.follow_item(cx);
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&project, |view, _, event, cx| match event {
             ProjectEvent::ShowPage(page) => view.show_page(*page, cx),
             ProjectEvent::ShowChange(was) => view.show_change(was, cx),
@@ -110,6 +118,7 @@ impl PageView {
             tool: Tool::default(),
             stretch: None,
             chosen: None,
+            held: None,
             asked_at: None,
             explained: HashSet::new(),
         }
@@ -184,17 +193,13 @@ impl PageView {
 
     /// Zooms so that whatever is at `around` stays there.
     pub fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, cx: &mut Context<Self>) {
-        let (before, old) = (self.spots(cx), self.zoom(cx));
-        let distance = |s: &Spot| {
-            let off = |at: Pixels, from: Pixels, to: Pixels| f32::from((from - at).max(at - to)).max(0.);
-            off(around.y, s.area.top(), s.area.bottom()) + off(around.x, s.area.left(), s.area.right())
-        };
-        let nearest = (0..before.len()).min_by(|&a, &b| distance(&before[a]).total_cmp(&distance(&before[b])));
+        let (before, old) = (nearest(self.spots(cx), around), self.zoom(cx));
         self.zoom = Some(zoom.clamp(SMALLEST, LARGEST));
-        if let Some(n) = nearest {
-            let on_page = (around - before[n].area.origin) * (self.zoom(cx) / old);
-            let now = self.spots(cx)[n].area.origin + on_page;
-            self.scroll += now - around;
+        if let Some(before) = before
+            && let Some(now) = self.spot(before.page.id, cx)
+        {
+            let on_page = (around - before.area.origin) * (self.zoom(cx) / old);
+            self.scroll += now.area.origin + on_page - around;
         }
         self.keep_in_reach(cx);
         cx.notify();
@@ -231,12 +236,16 @@ impl PageView {
         }
     }
 
-    /// Tells the project which page is in the middle of the view.
-    fn follow(&self, cx: &mut Context<Self>) {
+    /// The page in the middle of the view.
+    fn spot_in_middle(&self, cx: &App) -> Option<Spot> {
         let middle = self.bounds.center().y;
         let distance = |s: &Spot| f32::from((s.area.top() - middle).max(middle - s.area.bottom())).max(0.);
-        let nearest = self.spots(cx).into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
-        if let Some(spot) = nearest {
+        self.spots(cx).into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
+    /// Tells the project which page is in the middle of the view.
+    fn follow(&self, cx: &mut Context<Self>) {
+        if let Some(spot) = self.spot_in_middle(cx) {
             self.project.update(cx, |p, cx| p.look_at(spot.page.id, cx));
         }
     }
@@ -270,7 +279,7 @@ impl PageView {
         let near: Vec<Spot> = self.spots(cx).into_iter().filter(|s| s.area.intersects(&ahead)).collect();
         self.find_boxes(&near, cx);
         (self.hover, self.cursor) = self.look_under(window.mouse_position(), cx);
-        let pages = self.project.update(cx, |project, cx| {
+        let pages: Vec<Drawn> = self.project.clone().update(cx, |project, cx| {
             project.rasters.keep_only(&near.iter().map(|s| s.page.id).collect::<Vec<_>>());
             let drawn = near.iter().map(|spot| {
                 let on_page = |part: Bounds<Pixels>| {
@@ -285,16 +294,28 @@ impl PageView {
                     )
                 };
                 let scale = zoom * self.density;
-                let picture = project.rasters.page(&spot.page, scale, on_page(bounds), on_page(ahead), cx);
+                let version = self.version(&spot.page);
+                let picture = project.rasters.page(version, scale, on_page(bounds), on_page(ahead), cx);
                 Drawn { area: spot.area, picture, zoom }
             });
             drawn.collect()
         });
+        let shown: Vec<_> = near.iter().zip(&pages).map(|(spot, drawn)| (spot.page.id, &drawn.picture)).collect();
+        let held = self.held_scene(&shown, cx);
         let hover = self.hover.and_then(|hover| self.outline_of(hover, cx));
         let chosen = self.chosen_boxes(cx).into_iter().filter_map(|b| self.outline_of(b, cx));
         let chosen = chosen.chain(self.stretched(cx)).collect();
-        Scene { pages, hover, chosen, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
+        Scene { pages, hover, chosen, held, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
+}
+
+/// The page that's closest to a position.
+fn nearest(spots: Vec<Spot>, at: Point<Pixels>) -> Option<Spot> {
+    let distance = |s: &Spot| {
+        let off = |at: Pixels, from: Pixels, to: Pixels| f32::from((from - at).max(at - to)).max(0.);
+        off(at.y, s.area.top(), s.area.bottom()) + off(at.x, s.area.left(), s.area.right())
+    };
+    spots.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 /// `Bounds::dilate` grows all sides. Pages only scroll up and down.
@@ -338,6 +359,9 @@ fn paint(bounds: Bounds<Pixels>, scene: Scene, window: &mut Window, cx: &mut App
         }
         for (outline, to_window) in scene.chosen {
             paint_frame(outline, to_window, 1.5, look.accent, window);
+        }
+        if let Some(held) = scene.held {
+            held.paint(bounds, window, cx);
         }
     });
 }

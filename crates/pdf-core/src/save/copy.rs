@@ -57,6 +57,8 @@ pub struct Copier<'a> {
     /// Form fields and their parts that belong to pages in the document.
     pub fields: HashSet<(Scope, ObjectId)>,
     ids: HashMap<(Scope, ObjectId), ObjectId>,
+    /// The first place where each part of a picture was seen.
+    pictures: HashMap<(u64, u8), (Scope, ObjectId)>,
     queue: Vec<(Scope, ObjectId, ObjectId)>,
 }
 
@@ -78,7 +80,8 @@ impl<'a> Copier<'a> {
             placed.push((placed.len(), id));
             pages.push(Placed { page, delta: delta.as_deref(), scope: Scope::Repeat(source, placed.len() - 1), id });
         }
-        Self { out, sources, pages, fields: HashSet::new(), ids: HashMap::new(), queue: vec![] }
+        let (fields, ids, pictures) = Default::default();
+        Self { out, sources, pages, fields, ids, pictures, queue: vec![] }
     }
 
     /// Each repeat of each source, in the order their first pages appear.
@@ -249,6 +252,12 @@ impl<'a> Copier<'a> {
             Object::Stream(_) => Scope::Shared(scope.source()),
             _ => scope,
         };
+        // A picture that's on several pages is stored once.
+        let part = match scope {
+            Scope::New(_, page) => self.pages[page].delta.and_then(|delta| delta.shared.get(&old)),
+            _ => None,
+        };
+        let (scope, old) = part.map_or((scope, old), |part| *self.pictures.entry(*part).or_insert((scope, old)));
         Some(*self.ids.entry((scope, old)).or_insert_with(|| {
             let new = self.out.new_object_id();
             self.queue.push((scope, old, new));

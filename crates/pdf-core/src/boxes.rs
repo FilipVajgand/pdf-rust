@@ -52,12 +52,13 @@ impl Page {
     pub fn boxes(&self) -> Vec<PageBox> {
         let fonts = PageFonts::new(&self.source, self.index);
 
-        let edits = self.edits().iter().map(|edit| match &**edit {
-            Edit::Text(b) => b,
+        let edits = self.edits().iter().enumerate().filter_map(|(slot, edit)| match &**edit {
+            Edit::Text(b) => Some((slot, b)),
+            Edit::Item(_) => None,
         });
-        let changed: HashSet<usize> = edits.clone().flat_map(letters).copied().collect();
+        let changed: HashSet<usize> = edits.clone().flat_map(|(_, b)| letters(b)).copied().collect();
         let is_same = |b: &&PageBox| letters(&b.text).iter().all(|id| !changed.contains(id));
-        let edits = edits.enumerate().filter(|(_, b)| b.has_text());
+        let edits = edits.filter(|(_, b)| b.has_text());
         let edits = edits.map(|(slot, b)| PageBox::new(Some(slot), b.clone(), &fonts));
         self.originals().iter().filter(is_same).cloned().chain(edits).collect()
     }
@@ -79,6 +80,7 @@ impl Page {
         let was_changed = |id: usize| {
             self.edits().iter().any(|edit| match &**edit {
                 Edit::Text(b) => letters(b).contains(&id),
+                Edit::Item(_) => false,
             })
         };
         (0..t.letters.len()).filter(is_hit).any(|id| !was_changed(id))

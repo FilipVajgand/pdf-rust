@@ -91,7 +91,7 @@ fn notices_signed_files() {
 
 #[test]
 fn rejects_other_files() {
-    for junk in [&b""[..], b"Dear Sir or Madam", b"%PDF-1.7\n", b"\x89PNG\r\n\x1a\n\0\0\0"] {
+    for junk in [&b""[..], b"Dear Sir or Madam", b"%PDF-1.7\n", b"PK\x03\x04\0\0\0"] {
         let r = Source::from_bytes("notes.txt", junk.to_vec(), None);
         assert!(matches!(r, Err(OpenError::Unreadable(_))), "{junk:?}");
     }

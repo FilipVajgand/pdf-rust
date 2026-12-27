@@ -23,6 +23,24 @@ type WhereToSave = dyn Fn(&Path, &str) -> Option<PathBuf>;
 
 impl Global for AskWhere {}
 
+/// How the app asks for files to open, in the same way.
+pub struct AskWhich(pub Box<dyn Fn() -> Vec<PathBuf>>);
+
+impl Global for AskWhich {}
+
+/// Asks for one file or several. The button that confirms has this name.
+pub fn choose_files(button: &'static str, several: bool, cx: &App) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    let answer = cx.try_global::<AskWhich>().map(|ask| ask.0());
+    let options = PathPromptOptions { files: true, directories: false, multiple: several, prompt: Some(button.into()) };
+    let asking = answer.is_none().then(|| cx.prompt_for_paths(options));
+    async move {
+        match asking {
+            Some(panel) => panel.await.ok().and_then(Result::ok).flatten().unwrap_or_default(),
+            None => answer.unwrap_or_default(),
+        }
+    }
+}
+
 /// Asks where to save, and suggests a name.
 pub async fn save_where(folder: &Path, name: &str, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
     let asking = cx

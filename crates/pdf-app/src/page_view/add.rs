@@ -64,7 +64,7 @@ impl PageView {
     }
 
     /// A position in the window as one on the page, or the closest one that is.
-    fn within(&self, spot: &Spot, at: Point<Pixels>, cx: &App) -> kurbo::Point {
+    pub(super) fn within(&self, spot: &Spot, at: Point<Pixels>, cx: &App) -> kurbo::Point {
         let at = self.view_to_window(spot, cx).inverse() * to_kurbo(at);
         let (width, height) = spot.page.size();
         kurbo::Point::new(at.x.clamp(0., width), at.y.clamp(0., height))

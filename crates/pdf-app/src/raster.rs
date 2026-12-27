@@ -2,7 +2,7 @@
 
 use crate::Project;
 use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Task, Window, fill, point, px, size, white};
-use pdf_core::{Page, PageId, Part, kurbo::Rect};
+use pdf_core::{Bitmap, Page, PageId, Part, kurbo::Rect};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -27,6 +27,8 @@ pub struct Piece {
 pub struct Picture {
     pub pieces: Vec<Piece>,
     pub failed: bool,
+    /// The version of the page that's shown, once everything in sight is there.
+    pub version: Option<Arc<Page>>,
 }
 
 impl Picture {
@@ -84,7 +86,7 @@ impl Rasters {
         cx: &mut Context<Project>,
     ) -> Picture {
         if self.stuck.contains(&page.id) {
-            return Picture { pieces: vec![], failed: true };
+            return Picture { failed: true, ..Default::default() };
         }
         let layers = self.pages.entry(page.id).or_default();
         let mut picture = show(layers, &mut self.last_layer, page, scale, visible, wanted, cx);
@@ -99,7 +101,7 @@ impl Rasters {
 
     pub fn thumbnail(&mut self, page: &Arc<Page>, scale: f32, cx: &mut Context<Project>) -> Picture {
         if self.stuck.contains(&page.id) {
-            return Picture { pieces: vec![], failed: true };
+            return Picture { failed: true, ..Default::default() };
         }
         let (w, h) = page.size();
         let all = Rect::new(0.0, 0.0, w, h);
@@ -156,10 +158,18 @@ fn show(
     }
     let shown = &layers[0];
     let mut pieces: Vec<Piece> = shown.pieces().collect();
-    if !shown.covers(visible) {
+    let is_complete = shown.covers(visible);
+    if !is_complete {
         pieces.extend(layers[1..].iter().filter(|l| Arc::ptr_eq(&l.page, &shown.page)).flat_map(Layer::pieces));
     }
-    Picture { pieces, failed: shown.tiles.values().any(|t| matches!(t, Tile::Failed)) }
+    let failed = shown.tiles.values().any(|t| matches!(t, Tile::Failed));
+    Picture { pieces, failed, version: is_complete.then(|| shown.page.clone()) }
+}
+
+/// Gets a picture ready for the graphics chip.
+pub fn to_image(b: Bitmap) -> Option<Arc<RenderImage>> {
+    let picture = image::RgbaImage::from_raw(b.width, b.height, b.bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
 impl Layer {
@@ -174,11 +184,7 @@ impl Layer {
     fn start(&self, at: (u32, u32), cx: &mut Context<Project>) -> Tile {
         let (id, page, scale, part) = (self.id, self.page.clone(), self.scale, self.part(at));
         let page_id = page.id;
-        let drawing = cx.background_spawn(async move {
-            let b = pdf_core::draw(&page, scale, Some(part)).ok()?;
-            let picture = image::RgbaImage::from_raw(b.width, b.height, b.bgra)?;
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
-        });
+        let drawing = cx.background_spawn(async move { to_image(pdf_core::draw(&page, scale, Some(part)).ok()?) });
         let drawing = cx.spawn(async move |project, cx| {
             let image = drawing.await;
             let _ = project.update(cx, |p, cx| {

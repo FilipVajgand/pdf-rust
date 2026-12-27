@@ -7,16 +7,6 @@ use gpui::*;
 use pdf_app::Tool;
 use std::{path::PathBuf, prelude::v1::test};
 
-/// The middle of a tool's button at the top.
-fn tool(name: &str) -> Point<Pixels> {
-    let x = match name {
-        "edit" => 44.,
-        "add" => 136.,
-        _ => panic!("no {name:?}"),
-    };
-    point(px(231. + x), px(26.))
-}
-
 fn picked(s: &mut Screen) -> Tool {
     s.view(|v, _| v.tool())
 }
