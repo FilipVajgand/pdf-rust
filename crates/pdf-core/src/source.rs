@@ -7,6 +7,7 @@ use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use repair::Missing;
 use std::{
+    collections::HashSet,
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -33,6 +34,8 @@ pub struct Source {
     pub(crate) texts: Vec<OnceLock<Arc<PageText>>>,
     /// The text boxes of each page as they are in the file.
     pub(crate) boxes: Vec<OnceLock<Vec<PageBox>>>,
+    /// Lists of fonts and pictures that several pages have in common.
+    pub(crate) shared_lists: OnceLock<HashSet<ObjectId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,8 +124,8 @@ impl Source {
         let signed = doc.objects.values().any(is_filled_signature);
         let texts = page_ids.iter().map(|_| OnceLock::new()).collect();
         let boxes = page_ids.iter().map(|_| OnceLock::new()).collect();
-        let (name, path) = (name.into(), None);
-        Ok(Self { name, path, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts, boxes })
+        let (name, path, shared_lists) = (name.into(), None, OnceLock::new());
+        Ok(Self { name, path, bytes, doc, pdf, page_ids, had_password, restricted, signed, texts, boxes, shared_lists })
     }
 }
 

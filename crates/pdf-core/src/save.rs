@@ -5,6 +5,7 @@ mod forms;
 mod layers;
 mod names;
 mod outline;
+mod used;
 
 use crate::{
     Document, EditError,

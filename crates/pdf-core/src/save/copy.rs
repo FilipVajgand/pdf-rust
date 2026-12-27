@@ -1,6 +1,6 @@
 //! Copying pages and everything they use into a new file.
 
-use super::names;
+use super::{names, used::only_used};
 use crate::{
     Delta, Document, Page,
     objects::{get, get_array, get_dict, inherited, is_name, resolve},
@@ -110,7 +110,8 @@ impl<'a> Copier<'a> {
     pub fn page(&mut self, page: usize, tree: ObjectId) -> ObjectId {
         let Placed { page: placed, delta, scope, id } = self.pages[page];
         let own = if delta.is_some() { Scope::New(scope.source(), page) } else { scope.shared() };
-        let doc = self.sources[scope.source()].doc;
+        let Original { doc, placed: here, .. } = &self.sources[scope.source()];
+        let (doc, has_all_pages) = (*doc, here.len() == placed.source.page_ids.len());
         let mut new = dictionary! { "Type" => "Page", "Parent" => tree };
         if let Some(old) = self.old_page(page) {
             for (key, value) in old.iter() {
@@ -123,9 +124,10 @@ impl<'a> Copier<'a> {
                 }
             }
             for key in [&b"Resources"[..], b"MediaBox", b"CropBox"] {
-                if let Some(value) = inherited(doc, old, key) {
-                    new.set(key, self.copy(own, value));
-                }
+                let Some(value) = inherited(doc, old, key) else { continue };
+                let list = resolve(doc, value).as_dict().ok().filter(|_| key == b"Resources" && !has_all_pages);
+                let used = list.and_then(|list| only_used(placed, delta, old, list)).map(Object::Dictionary);
+                new.set(key, self.copy(own, used.as_ref().unwrap_or(value)));
             }
             let annotations = self.annotations(scope, old);
             if !annotations.is_empty() {

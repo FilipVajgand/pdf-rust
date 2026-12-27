@@ -2,8 +2,8 @@ mod common;
 
 use common::{BLACK, PdfBuilder, WHITE, bytes, for_each_real_file, open, pixel, poppler_text, simple, text_page};
 use lopdf::{Dictionary, Object, ObjectId, Stream, StringFormat, dictionary};
-use pdf_core::{Document, Source, draw, save, to_bytes};
-use std::path::PathBuf;
+use pdf_core::{Document, Edit, PageFonts, Source, draw, save, to_bytes};
+use std::{collections::HashSet, path::PathBuf};
 
 fn text(s: &str) -> Object {
     Object::String(s.as_bytes().to_vec(), StringFormat::Literal)
@@ -384,6 +384,189 @@ fn very_long_bookmark_lists_and_loops_are_fine() {
     doc.catalog_mut().unwrap().set("Outlines", dictionary! { "First" => ids[0], "Last" => ids[19_999] });
     let out = saved(&join(&[&bytes(doc)]));
     assert_eq!(bookmarks(&out).split(' ').count(), 20_000);
+}
+
+/// Three pages that share their list of pictures and fonts, the way many programs write them. Each page shows
+/// its own picture, which has the page's number in it, and the first one also shows one within a drawing that
+/// has no list of its own.
+fn sharing(how: &str) -> Vec<u8> {
+    let content = |n: usize, more: &str| {
+        format!("q 50 0 0 50 100 {} cm /P{n} Do Q {more} BT /F{n} 24 Tf 72 700 Td (Only {n}) Tj ET", 100 * n)
+    };
+    let (mut doc, pages) = PdfBuilder::new()
+        .page(300., 800., &content(1, "/X Do"))
+        .page(300., 800., &content(2, "/Area gs"))
+        .page(300., 800., &content(3, ""))
+        .finish();
+    let mut picture = |n: u8| {
+        let dict = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1, "BitsPerComponent" => 8,
+            "ColorSpace" => "DeviceGray",
+        };
+        doc.add_object(Stream::new(dict, vec![n]))
+    };
+    let pictures = dictionary! { "P1" => picture(1), "P2" => picture(2), "P3" => picture(3), "Q" => picture(4) };
+    let mut fonts = Dictionary::new();
+    for (n, base) in ["Helvetica", "Courier", "Times-Roman"].into_iter().enumerate() {
+        let font = dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base };
+        fonts.set(format!("F{}", n + 1), doc.add_object(font));
+    }
+    let form = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 300.into(), 800.into()] };
+    let mut drawings = pictures;
+    drawings.set("X", doc.add_object(Stream::new(form, b"q 50 0 0 50 200 400 cm /Q Do Q".to_vec())));
+    let settings = dictionary! { "Area" => doc.add_object(dictionary! { "Type" => "ExtGState", "ca" => 0.5 }) };
+    let mut all = dictionary! { "Font" => fonts, "XObject" => drawings.clone(), "ExtGState" => settings };
+    let list = match how {
+        "one list" => Some(doc.add_object(all).into()),
+        "shared parts" => {
+            all.set("XObject", doc.add_object(drawings));
+            Some(Object::Dictionary(all))
+        }
+        _ => {
+            let tree = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+            doc.get_dictionary_mut(tree).unwrap().set("Resources", all);
+            None
+        }
+    };
+    for page in pages {
+        let page = doc.get_dictionary_mut(page).unwrap();
+        page.remove(b"Resources");
+        if let Some(list) = &list {
+            page.set("Resources", list.clone());
+        }
+    }
+    bytes(doc)
+}
+
+/// What's in the pictures of a file.
+fn pictures(doc: &lopdf::Document) -> Vec<Vec<u8>> {
+    let streams = doc.objects.values().filter_map(|o| o.as_stream().ok());
+    let pictures = streams.filter(|s| s.dict.get(b"Subtype").is_ok_and(|t| t.as_name().is_ok_and(|t| t == b"Image")));
+    let mut found: Vec<_> = pictures.map(|s| s.content.clone()).collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_page_brings_only_what_it_uses() {
+    for how in ["one list", "shared parts", "inherited"] {
+        let all = open(sharing(how));
+        let new = saved(&all);
+        assert_eq!(pictures(&new), [[1], [2], [3], [4]], "{how}");
+        if how == "one list" {
+            // With all pages there, they can go on sharing it.
+            let list = |page| new.get_dictionary(page).unwrap().get(b"Resources").unwrap().as_reference().unwrap();
+            assert_eq!(new.page_iter().map(list).collect::<HashSet<_>>().len(), 1);
+        }
+        for (n, own) in [vec![vec![1], vec![4]], vec![vec![2]], vec![vec![3]]].into_iter().enumerate() {
+            let one = all.only(&[all.pages[n].id]);
+            let new = saved(&one);
+            assert_eq!(pictures(&new), own, "{how}, page {}", n + 1);
+            if how != "shared parts" {
+                let fonts = new.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has_type(b"Font")));
+                assert_eq!(fonts.count(), 1, "{how}, page {}", n + 1);
+            }
+            let again = open(to_bytes(&one).unwrap());
+            let look = |page| draw(page, 1.0, None).unwrap().bgra;
+            assert!(look(&again.pages[0]) == look(&all.pages[n]), "{how}, page {}", n + 1);
+        }
+        // Changes bring along what they need, such as a font for letters that the old one doesn't have.
+        let page = &all.pages[1];
+        let (fonts, mut text) = (PageFonts::new(&page.source, page.index), (*page.boxes()[0].text).clone());
+        fonts.type_in(&mut text, 0..4, "Тільки", None);
+        let mut one = all.only(&[page.id]);
+        one.set_edit(page.id, None, Some(Edit::Text(text)));
+        let file = to_bytes(&one).unwrap();
+        assert_eq!(pictures(&lopdf::Document::load_mem(&file).unwrap()), [[2]], "{how}");
+        let again = PageFonts::new(&open(file).pages[0].source, 0);
+        let seen = again.text().letters.iter().filter(|l| l.visible).map(|l| &*l.text).collect::<String>();
+        assert_eq!(seen, "Тільки 2", "{how}");
+    }
+}
+
+#[test]
+fn a_list_of_its_own_stays_as_it_is() {
+    let own = PdfBuilder::new().font("F1", "Helvetica").font("F2", "Courier").page(300., 300., &text_page("Hi"));
+    let all = open(own.page(300., 300., "").build());
+    let new = saved(&all.only(&[all.pages[0].id]));
+    let page = new.get_dictionary(new.page_iter().next().unwrap()).unwrap();
+    let list = page.get(b"Resources").unwrap().as_dict().unwrap().get(b"Font").unwrap().as_dict().unwrap();
+    assert!(list.has(b"F1") && list.has(b"F2"));
+}
+
+#[test]
+fn a_page_keeps_what_it_needs() {
+    let stream = |dict: Dictionary, content: &str| Stream::new(dict, content.as_bytes().to_vec());
+    let form = || dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 200.into(), 200.into()] };
+    let red = "/Red cs 1 scn 20 20 100 100 re f";
+    // What's on the page, and what's drawn on it as a note.
+    let cases = [
+        ("a colour", red, None),
+        ("a picture in the instructions", "q 100 0 0 100 20 20 cm BI /W 1 /H 1 /BPC 8 /CS /Red ID \u{7f} EI Q", None),
+        ("a colour that replaces another", "1 0 0 rg 20 20 100 100 re f", None),
+        ("a drawing", "/Drawing Do", None),
+        ("a drawing that says what's visible", "/Half gs 0 0 1 rg 20 20 100 100 re f", None),
+        ("letters that are drawings", "BT /Drawn 100 Tf 20 20 Td (a) Tj ET", None),
+        ("a note", "", Some(false)),
+        ("a note with states", "", Some(true)),
+        ("something that can't be read", "/Red cs 1 scn 20 20 100 100 re f >> /Blue cs 1 scn 0 0 9 9 re f", None),
+    ];
+    for (what, content, note) in cases {
+        let (mut doc, pages) = PdfBuilder::new().page(200., 200., content).page(200., 200., "").finish();
+        let tint = |c1: Vec<Object>| {
+            let start: Vec<Object> = vec![0.into(); 3];
+            let way = dictionary! { "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()], "N" => 1, "C0" => start, "C1" => c1 };
+            Object::from(vec!["Separation".into(), "Ink".into(), "DeviceRGB".into(), way.into()])
+        };
+        let (red_ink, blue_ink) = (tint(vec![1.into(), 0.into(), 0.into()]), tint(vec![0.into(), 0.into(), 1.into()]));
+        let usual =
+            dictionary! { "WhitePoint" => vec![0.95.into(), 1.into(), 1.09.into()], "Gamma" => vec![3.into(); 3] };
+        let colors = dictionary! {
+            "Red" => red_ink, "Blue" => blue_ink, "DefaultRGB" => vec!["CalRGB".into(), usual.into()],
+        };
+        // It shows itself, too, which has to end somewhere.
+        let drawing = doc.add_object(stream(form(), &format!("{red} /Drawing Do")));
+        let mut group = form();
+        group.set("Group", dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" });
+        let shows = doc.add_object(stream(group, "/Red cs 1 scn 20 20 50 100 re f"));
+        let letter = doc.add_object(stream(Dictionary::new(), "1000 0 d0 /Red cs 1 scn 0 0 900 900 re f"));
+        let drawn = dictionary! {
+            "Type" => "Font", "Subtype" => "Type3", "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+            "FontMatrix" => vec![0.001.into(), 0.into(), 0.into(), 0.001.into(), 0.into(), 0.into()],
+            "CharProcs" => dictionary! { "a" => letter }, "FirstChar" => 97, "LastChar" => 97, "Widths" => vec![1000.into()],
+            "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => vec![97.into(), "a".into()] },
+        };
+        let list = dictionary! {
+            "ColorSpace" => colors, "XObject" => dictionary! { "Drawing" => drawing },
+            "ExtGState" => dictionary! { "Half" => dictionary! { "SMask" => dictionary! { "S" => "Luminosity", "G" => shows } } },
+            "Font" => dictionary! { "Drawn" => drawn },
+        };
+        let list = doc.add_object(list);
+        for page in &pages {
+            doc.get_dictionary_mut(*page).unwrap().set("Resources", list);
+        }
+        if let Some(has_states) = note {
+            let look: Object = if has_states { dictionary! { "On" => drawing }.into() } else { drawing.into() };
+            let note = dictionary! {
+                "Type" => "Annot", "Subtype" => "Stamp", "Rect" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "AS" => "On", "AP" => dictionary! { "N" => look },
+            };
+            doc.get_dictionary_mut(pages[0]).unwrap().set("Annots", vec![note.into()]);
+        }
+        let all = open(bytes(doc));
+        let look = |page| draw(page, 1.0, None).unwrap();
+        let before = look(&all.pages[0]);
+        assert_ne!(pixel(&before, 45.0, 120.0), WHITE, "{what} isn't shown at all");
+        let file = to_bytes(&all.only(&[all.pages[0].id])).unwrap();
+        let new = lopdf::Document::load_mem(&file).unwrap();
+        assert!(look(&open(file).pages[0]).bgra == before.bgra, "{what} is lost");
+        // Other programs may understand more of it, and some colours are used without being named.
+        let page = new.get_dictionary(new.page_iter().next().unwrap()).unwrap();
+        let colors = dict(&new, dict(&new, page.get(b"Resources").unwrap()).get(b"ColorSpace").unwrap());
+        assert!(colors.has(b"DefaultRGB"), "{what}");
+        let is_sure = !["can't be read", "in the instructions", "letters"].iter().any(|part| what.contains(part));
+        assert_eq!(colors.has(b"Blue"), !is_sure, "{what}");
+    }
 }
 
 fn folder(name: &str) -> PathBuf {
