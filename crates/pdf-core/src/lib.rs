@@ -12,6 +12,7 @@ mod layout;
 mod letters;
 mod marks;
 mod objects;
+mod regroup;
 mod save;
 mod source;
 mod textbox;

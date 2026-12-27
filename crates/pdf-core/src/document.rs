@@ -104,6 +104,18 @@ impl Document {
         slot
     }
 
+    /// Takes some changes of a page away and adds others. Returns the number of the first one that's new.
+    pub fn replace(&mut self, page: PageId, slots: &[usize], new: Vec<Edit>) -> usize {
+        let Some(page) = self.pages.iter_mut().find(|p| p.id == page) else { return 0 };
+        let page = Arc::make_mut(page);
+        page.known = Known::default();
+        let old = std::mem::take(&mut page.edits).into_iter().enumerate();
+        page.edits = old.filter(|(slot, _)| !slots.contains(slot)).map(|(_, edit)| edit).collect();
+        let first = page.edits.len();
+        page.edits.extend(new.into_iter().map(Arc::new));
+        first
+    }
+
     /// A document with just these pages.
     pub fn only(&self, ids: &[PageId]) -> Self {
         Self { pages: self.pages.iter().filter(|p| ids.contains(&p.id)).cloned().collect() }

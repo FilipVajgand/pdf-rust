@@ -9,6 +9,7 @@ mod rows;
 
 use crate::{Letter, PageText};
 use hayro::vello_cpu::kurbo::{Affine, Point};
+use rows::Segment;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How wide a space usually is, in font sizes.
@@ -50,6 +51,15 @@ pub struct BlockLine {
     pub baseline: f64,
     pub left: f64,
     pub right: f64,
+}
+
+/// Lines that were put into one box.
+pub(crate) struct Joined {
+    pub block: Block,
+    /// Which of the lines each line of the block is made of, from left to right.
+    pub rows: Vec<Vec<usize>>,
+    /// Which lines of the block end where they do on purpose.
+    pub breaks: Vec<bool>,
 }
 
 /// A letter in a space where its text runs level: x along the text and y down, in points.
@@ -96,6 +106,36 @@ impl PageText {
         }
         blocks.sort_by_key(|b| b.letters().max());
         blocks
+    }
+
+    /// One box for all of these lines, whether they look like it or not. A single line is held at the side that's
+    /// given with its first part.
+    pub(crate) fn join(&self, lines: &[(&[usize], Align)], frame: Affine) -> Joined {
+        let [a, b, c, d, ..] = frame.as_coeffs();
+        let to_page = Affine::new([a, b, c, d, 0.0, 0.0]);
+        let to_level = to_page.inverse();
+        let spots = |i: usize| lines[i].0.iter().map(|&id| self.spot(id, to_level));
+        let parts: Vec<Segment> =
+            (0..lines.len()).map(|i| Segment::new(spots(i).collect()).expect("letters")).collect();
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by(|&a, &b| parts[a].y.total_cmp(&parts[b].y));
+        let mut rows: Vec<Vec<usize>> = vec![];
+        for i in order {
+            let fits = |row: &&mut Vec<usize>| {
+                let (part, first) = (&parts[i], &parts[row[0]]);
+                let level = (part.y - first.y).abs() < 0.3 * part.size.max(first.size);
+                level && row.iter().all(|&other| part.distance(&parts[other]) > -0.2 * part.size)
+            };
+            match rows.iter_mut().rfind(fits) {
+                Some(row) => row.push(i),
+                None => rows.push(vec![i]),
+            }
+        }
+        rows.iter_mut().for_each(|row| row.sort_by(|&a, &b| parts[a].left.total_cmp(&parts[b].left)));
+        let row = |row: &Vec<usize>| Segment::new(row.iter().flat_map(|&i| spots(i)).collect()).expect("letters");
+        let segments = rows.iter().map(row).collect();
+        let (block, breaks) = paragraphs::join(self, segments, lines[rows[0][0]].1, to_page);
+        Joined { block, rows, breaks }
     }
 
     /// What some letters of one line say. Gaps count as spaces, since many files leave the spaces out.

@@ -310,13 +310,13 @@ impl<'a> Run<'a> {
         let old = |n: usize| from.and_then(|f| f.lines.get(n)).map(|l| l.baseline);
         let Some(above) = before.last() else { return old(0).unwrap_or(0.0) };
         let gap = old(line).zip(old(line - 1)).map_or(b.line_gap, |(this, above)| this - above);
-        // Bigger letters need more room.
+        // Bigger letters need more room, unless they were that big in the file.
         let usual = b.usual_size;
-        let more = if size > 1.01 * usual && old(line).is_none() || size > 1.5 * usual {
-            (size - usual) * b.line_gap / usual
-        } else {
-            0.0
+        let (known, limit) = match from.and_then(|f| f.lines.get(line)) {
+            Some(old) => (old.size.max(usual), 1.5),
+            None => (usual, 1.01),
         };
+        let more = if size > limit * known { (size - known) * b.line_gap / usual } else { 0.0 };
         above.baseline + gap + more
     }
 

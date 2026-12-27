@@ -59,7 +59,7 @@ pub(super) fn segments(page: &PageText, spots: Vec<Spot>, edges: &Edges, typed: 
 
 impl Segment {
     /// `None` if there are only spaces.
-    fn new(spots: Vec<Spot>) -> Option<Self> {
+    pub fn new(spots: Vec<Spot>) -> Option<Self> {
         let inked = || spots.iter().filter(|s| !s.blank);
         let left = inked().map(|s| s.x).reduce(f64::min)?;
         let right = inked().map(|s| s.right).fold(left, f64::max);
@@ -73,7 +73,7 @@ impl Segment {
 
     /// How far apart two pieces of text at the same height are, or how much they overlap if it's less than 0.
     /// One can be in a gap of the other, for example after someone changed a letter there.
-    fn distance(&self, other: &Self) -> f64 {
+    pub fn distance(&self, other: &Self) -> f64 {
         let beside = (other.left - self.right).max(self.left - other.right);
         if beside >= 0.0 {
             return beside;

@@ -13,6 +13,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The distance between the lines of new text, in font sizes.
 const LINE_GAP: f64 = 1.2;
+/// Anything wider than this many font sizes isn't a space, but the gap between two columns.
+const WIDEST_SPACE: f64 = 1.0;
 
 /// Stands for a letter that nobody can read, but that moves along with the others.
 pub const UNREADABLE: &str = "\u{FFFD}";
@@ -123,6 +125,10 @@ pub struct Origin {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OriginLine {
+    /// Which of `Origin::letters` are on it.
+    pub letters: Range<usize>,
+    /// Of its largest letters.
+    pub size: f64,
     pub baseline: f64,
     pub left: f64,
     pub right: f64,
@@ -202,7 +208,17 @@ impl TextBox {
             let count = b.chars.len() - start;
             let word = b.chars[start..].iter().take_while(|c| c.text != " ").filter_map(|c| c.was).last();
             let word = word.map_or(0.0, |w| w.x + w.width) - line.left;
-            lines.push(OriginLine { baseline: line.baseline, left: line.left, right: line.right, count, word });
+            let from = lines.last().map_or(0, |line: &OriginLine| line.letters.end);
+            let sizes = b.chars[start..].iter().map(|c| b.styles[c.style].size);
+            lines.push(OriginLine {
+                size: sizes.fold(0.0, f64::max),
+                letters: from..from + line.letters.len(),
+                baseline: line.baseline,
+                left: line.left,
+                right: line.right,
+                count,
+                word,
+            });
 
             // What's between the last word of this line and the first word of the next.
             let Some(next) = block.lines.get(n + 1) else { break };
@@ -284,7 +300,7 @@ impl TextBox {
         })
     }
 
-    fn style_index(&mut self, style: Style) -> usize {
+    pub(crate) fn style_index(&mut self, style: Style) -> usize {
         let same = |s: &Style| s.color == style.color && s.has_same_shape(&style);
         self.styles.iter().position(same).unwrap_or_else(|| {
             self.styles.push(style);
@@ -301,7 +317,9 @@ impl TextBox {
             if three[1].text == " " && three[0].text != " " && three[2].text != " " && a.line == b.line {
                 let style = &self.styles[three[1].style];
                 let room = (b.x - a.x - a.width) / (style.size * style.stretch) - 2.0 * spacing;
-                spaces.push((a.line == last, room.max(0.05)));
+                if room < WIDEST_SPACE {
+                    spaces.push((a.line == last, room.max(0.05)));
+                }
             }
         }
         // In a stretched paragraph, only the last line shows how wide they are without that.
@@ -374,6 +392,11 @@ impl TextBox {
             change(&mut style);
             self.style = self.style_index(style);
         }
+        self.adjust_size();
+    }
+
+    /// Sets the lines further apart if the letters are larger now.
+    pub(crate) fn adjust_size(&mut self) {
         let size = self.most_common_size();
         self.line_gap *= size / self.usual_size;
         self.usual_size = size;

@@ -1,0 +1,327 @@
+//! Splits and joins boxes where the app has guessed wrong which letters belong together.
+
+mod common;
+
+use common::{PdfBuilder, bytes, editing::*, for_each_real_file};
+use lopdf::dictionary;
+use pdf_core::{
+    Align, Document, Edit, PageFonts, Source, TextBox, draw,
+    kurbo::{Affine, Point, Vec2},
+    layout,
+};
+
+fn at(x: f64, y: f64, text: &str) -> String {
+    format!("BT /F1 10 Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+fn lines(x: f64, top: f64, texts: &[&str]) -> String {
+    texts.iter().enumerate().map(|(i, text)| at(x, top - 12.0 * i as f64, text)).collect()
+}
+
+fn document(content: &str) -> Open {
+    open(PdfBuilder::new().font("F1", "Helvetica").page(500.0, 400.0, content).build())
+}
+
+/// The page with other boxes in the place of some. All of them have to be from the file.
+fn put(o: &Open, new: &[TextBox]) -> Document {
+    let mut d = o.d.clone();
+    d.replace(o.ids[0], &[], new.iter().cloned().map(Edit::Text).collect());
+    d
+}
+
+/// What the lines of a box say, and where they are.
+fn arranged(o: &Open, b: &TextBox) -> Vec<(String, Point)> {
+    let line = |l: &pdf_core::Line| {
+        let start = b.frame * Point::new(l.at.first().map_or(0.0, |at| at.x), l.baseline);
+        (b.text_of(l.chars.clone()).trim_end().to_owned(), Point::new(start.x.round(), start.y.round()))
+    };
+    layout(b, &o.f).lines.iter().map(line).collect()
+}
+
+const PARAGRAPH: [&str; 4] = [
+    "Please arrive at the airport at least two hours before",
+    "your flight. The gate closes twenty minutes before the",
+    "plane leaves, and Latecomers will not be let on board",
+    "under any circumstances.",
+];
+
+#[test]
+fn split_then_edit_one_line() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let b = o.boxed("Please");
+    let parts = o.d.pages[0].split(&b);
+    assert_eq!(parts.iter().map(TextBox::text).collect::<Vec<_>>(), PARAGRAPH);
+    assert!(parts.iter().all(|p| p.width.is_none() && p.align == Align::Left));
+    // By itself that changes nothing.
+    let d = put(&o, &parts);
+    assert_eq!(d.pages[0].delta(), Ok(None));
+    assert_eq!(d.pages[0].boxes().len(), 4);
+
+    let mut second = parts[1].clone();
+    change(&o.f, &mut second, "twenty", "a hundred and twenty");
+    assert_eq!(arranged(&o, &second).len(), 1, "it doesn't wrap");
+    let new = [parts[0].clone(), second.clone(), parts[2].clone(), parts[3].clone()];
+    let d = put(&o, &new);
+    let picture = |d: &Document| draw(&d.pages[0], SCALE as f32, None).unwrap();
+    same_outside(&picture(&o.d), &picture(&d), &d.pages[0], &[area(&parts[1], &o.f), area(&second, &o.f)]).unwrap();
+    for (part, line) in new.iter().zip(&PARAGRAPH) {
+        check(&o, &b, part).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+}
+
+#[test]
+fn split_keeps_what_was_typed() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let mut b = o.boxed("Please");
+    change(&o.f, &mut b, "two hours", "two and a half hours");
+    assert_ne!(arranged(&o, &b)[1].0, PARAGRAPH[1], "the text wraps in another way now");
+    change(&o.f, &mut b, "under any circumstances.", "at all.");
+    let parts = o.d.pages[0].split(&b);
+    let all: Vec<_> = parts.iter().flat_map(|p| arranged(&o, p)).collect();
+    let texts =
+        ["Please arrive at the airport at least two and a half hours before", PARAGRAPH[1], PARAGRAPH[2], "at all."];
+    let wanted =
+        texts.iter().enumerate().map(|(i, text)| (text.to_string(), Point::new(72.0, 300.0 - 12.0 * i as f64)));
+    assert_eq!(all, wanted.collect::<Vec<_>>());
+    parts.iter().for_each(|p| assert!(check(&o, &b, p).is_ok()));
+}
+
+#[test]
+fn split_after_deleting_a_line() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let mut b = o.boxed("Please");
+    change(&o.f, &mut b, PARAGRAPH[1], "");
+    let parts = o.d.pages[0].split(&b);
+    assert_eq!(parts.iter().map(TextBox::text).collect::<Vec<_>>(), [PARAGRAPH[0], "", PARAGRAPH[2], PARAGRAPH[3]]);
+    // Nothing of the deleted line comes back.
+    let d = put(&o, &parts);
+    assert_eq!(d.pages[0].boxes().len(), 3);
+    let saved = Source::from_bytes("saved.pdf", pdf_core::to_bytes(&d).unwrap(), None).unwrap();
+    assert!(!text_of(&saved, 0).contains("flight"));
+}
+
+#[test]
+fn split_a_box_that_was_moved_and_styled() {
+    let o = document(&lines(72.0, 300.0, &PARAGRAPH));
+    let before = o.boxed("Please");
+    let mut b = before.clone();
+    b.frame = Affine::translate((20.0, -50.0)) * b.frame;
+    b.restyle(7..13, |s| s.set_size(14.0));
+    let parts = o.d.pages[0].split(&b);
+    let starts: Vec<Point> = parts.iter().map(|p| arranged(&o, p)[0].1).collect();
+    assert_eq!(starts, [250.0, 238.0, 226.0, 214.0].map(|y| Point::new(92.0, y)));
+    let first = &parts[0];
+    assert_eq!((first.styles[first.chars[8].style].size, first.styles[first.chars[0].style].size), (14.0, 10.0));
+    parts.iter().for_each(|p| assert!(check(&o, &before, p).is_ok()));
+}
+
+#[test]
+fn split_shares_out_underlines_and_links() {
+    let width = |text: &str| -> f64 {
+        let o = document(&at(0.0, 100.0, text));
+        o.f.text().letters.iter().map(|l| l.advance * 10.0).sum()
+    };
+    let (from, to) = (width("your "), width("your flight."));
+    let underline = format!("{} 286.5 {} 0.6 re f\n", 72.0 + from, to - from);
+    let content = lines(72.0, 300.0, &PARAGRAPH) + &underline;
+    let link = |doc: &mut lopdf::Document, page: &mut lopdf::Dictionary| {
+        let at = |line: f64, from: f64, to: f64| [72.0 + from, 297.0 - 12.0 * line, 72.0 + to, 308.0 - 12.0 * line];
+        // One link over the ends of two lines.
+        let (one, two) =
+            (at(1.0, width("your flight. The gate closes "), width(PARAGRAPH[1])), at(2.0, 0.0, width("plane")));
+        let corners = |[x0, y0, x1, y1]: [f64; 4]| [x0, y1, x1, y1, x0, y0, x1, y0];
+        let quads: Vec<lopdf::Object> = [corners(one), corners(two)].concat().into_iter().map(Into::into).collect();
+        let note = dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "QuadPoints" => quads,
+            "Rect" => [two[0], two[1], one[2], one[3]].map(lopdf::Object::from).to_vec(),
+            "A" => dictionary! { "S" => "URI", "URI" => lopdf::Object::string_literal("https://example.com") },
+        };
+        let id = doc.add_object(note);
+        page.set("Annots", vec![id.into()]);
+    };
+    let (doc, _) = PdfBuilder::new().font("F1", "Helvetica").page_with(500.0, 400.0, &content, link).finish();
+    let o = open(bytes(doc));
+    let b = o.boxed("Please");
+    assert_eq!(b.from.as_ref().unwrap().marks.len(), 2, "{:?}", b.from.as_ref().unwrap().marks);
+    let mut parts = o.d.pages[0].split(&b);
+    assert_eq!(put(&o, &parts).pages[0].delta(), Ok(None));
+    let marks = |p: &TextBox| p.from.as_ref().unwrap().marks.len();
+    assert_eq!(parts.iter().map(marks).collect::<Vec<_>>(), [0, 2, 1, 0]);
+    change(&o.f, &mut parts[1], "your", "your own");
+    check(&o, &b, &parts[1]).unwrap();
+    change(&o.f, &mut parts[2], "plane", "aeroplane");
+    check(&o, &b, &parts[2]).unwrap();
+    // Together they still are one link.
+    let d = put(&o, &parts);
+    let saved = Source::from_bytes("saved.pdf", pdf_core::to_bytes(&d).unwrap(), None).unwrap();
+    let links: usize = saved.page_text(0).notes.iter().filter(|n| n.is_link).map(|n| n.areas.len()).sum();
+    assert_eq!(links, 2);
+}
+
+/// The space at the end of the first line becomes a line break. The link above it doesn't mind.
+#[test]
+fn a_link_with_a_space_at_its_end() {
+    let content = lines(72.0, 300.0, &["www.example.com/licenses ", "This is a longer line than the one before it"]);
+    let end = document(&content).f.text().letters.iter().find(|l| l.text == " ").unwrap().origin().x;
+    let link = |doc: &mut lopdf::Document, page: &mut lopdf::Dictionary| {
+        let area = [72.0, 297.0, end + 2.78, 308.0].map(lopdf::Object::from).to_vec();
+        let id = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => area });
+        page.set("Annots", vec![id.into()]);
+    };
+    let (doc, _) = PdfBuilder::new().font("F1", "Helvetica").page_with(500.0, 400.0, &content, link).finish();
+    let o = open(bytes(doc));
+    let boxes = [o.boxed("www"), o.boxed("This")];
+    let joined = o.d.pages[0].join(&boxes.each_ref()).unwrap();
+    assert_eq!(joined.text(), "www.example.com/licenses\nThis is a longer line than the one before it");
+    assert_eq!(joined.from.as_ref().unwrap().marks.len(), 1);
+    assert_eq!(put(&o, &[joined]).pages[0].delta(), Ok(None));
+}
+
+#[test]
+fn join_two_boxes() {
+    // The second line starts with a capital, so the app takes them for separate lines.
+    let texts = ["Mind that every bag and suitcase you bring along to the", "Gate has to fit below the seat."];
+    let o = document(&lines(72.0, 300.0, &texts));
+    let boxes = [o.boxed("Mind"), o.boxed("Gate")];
+    let mut joined = o.d.pages[0].join(&[&boxes[1], &boxes[0]]).unwrap();
+    assert_eq!(joined.text(), texts.join(" "));
+    let d = put(&o, &[joined.clone()]);
+    assert_eq!((d.pages[0].delta(), d.pages[0].boxes().len()), (Ok(None), 1));
+    change(&o.f, &mut joined, "suitcase", "heavy suitcase");
+    assert_eq!(arranged(&o, &joined).len(), 2);
+    assert!(
+        arranged(&o, &joined)[1].0.ends_with("to the Gate has to fit below the seat."),
+        "{:?}",
+        arranged(&o, &joined)
+    );
+    check(&o, &o.d.pages[0].join(&[&boxes[0], &boxes[1]]).unwrap(), &joined).unwrap();
+    // And back.
+    let parts = o.d.pages[0].split(&o.d.pages[0].join(&[&boxes[0], &boxes[1]]).unwrap());
+    assert_eq!(parts.iter().map(TextBox::text).collect::<Vec<_>>(), texts);
+}
+
+#[test]
+fn join_pieces_of_one_line() {
+    let o = document(&(at(72.0, 300.0, "Seat") + &at(150.0, 300.4, "12A") + &at(220.0, 300.0, "Window")));
+    let boxes = [o.boxed("Seat"), o.boxed("12A"), o.boxed("Window")];
+    let mut joined = o.d.pages[0].join(&boxes.each_ref()).unwrap();
+    assert_eq!((joined.text().as_str(), joined.width), ("Seat 12A Window", None));
+    assert_eq!(put(&o, &[joined.clone()]).pages[0].delta(), Ok(None));
+    let before = joined.clone();
+    change(&o.f, &mut joined, "Seat", "Your seat");
+    check(&o, &before, &joined).unwrap();
+    // The other gaps keep their size, and what's typed gets normal spaces.
+    let place = |b: &TextBox, word: &str| layout(b, &o.f).lines[0].at[b.text().find(word).unwrap()];
+    assert!((place(&joined, "Window").x - place(&joined, "12A").x - 70.0).abs() < 1e-6);
+    assert!((place(&joined, " seat").width - 2.78).abs() < 1e-6, "{:?}", place(&joined, " seat"));
+}
+
+#[test]
+fn join_keeps_what_was_typed() {
+    let texts = ["Mind that every bag and suitcase you bring along to the", "Gate has to fit below the seat."];
+    let o = document(&lines(72.0, 300.0, &texts));
+    let (mut a, mut b) = (o.boxed("Mind"), o.boxed("Gate"));
+    change(&o.f, &mut a, "bag and suitcase", "bag");
+    change(&o.f, &mut b, "Gate", "Train");
+    b.restyle(0..5, |s| s.set_size(12.0));
+    let joined = o.d.pages[0].join(&[&a, &b]).unwrap();
+    assert_eq!(joined.text(), "Mind that every bag you bring along to the Train has to fit below the seat.");
+    let train = joined.text().find("Train").unwrap();
+    assert_eq!(joined.styles[joined.chars[train].style].size, 12.0);
+    check(&o, &o.d.pages[0].join(&[&o.boxed("Mind"), &o.boxed("Gate")]).unwrap(), &joined).unwrap();
+}
+
+#[test]
+fn short_lines_stay_lines() {
+    let o = document(&lines(72.0, 300.0, &["John Smith", "12 Long Street in the Old Town", "Paris"]));
+    let boxes = [o.boxed("John"), o.boxed("12"), o.boxed("Paris")];
+    let mut joined = o.d.pages[0].join(&boxes.each_ref()).unwrap();
+    assert_eq!(joined.text(), "John Smith\n12 Long Street in the Old Town\nParis");
+    assert_eq!(put(&o, &[joined.clone()]).pages[0].delta(), Ok(None));
+    change(&o.f, &mut joined, "John", "J.");
+    let all: Vec<String> = arranged(&o, &joined).into_iter().map(|l| l.0).collect();
+    assert_eq!(all, ["J. Smith", "12 Long Street in the Old Town", "Paris"]);
+}
+
+#[test]
+fn join_where_the_first_one_is() {
+    let o = document(&lines(72.0, 300.0, &["John Smith", "12 Long Street in the Old Town"]));
+    let (mut a, b) = (o.boxed("John"), o.boxed("12"));
+    a.frame = Affine::translate(Vec2::new(30.0, 40.0)) * a.frame;
+    let joined = o.d.pages[0].join(&[&a, &b]).unwrap();
+    assert_eq!(
+        arranged(&o, &joined).iter().map(|l| l.1).collect::<Vec<_>>(),
+        [Point::new(102.0, 340.0), Point::new(102.0, 328.0)]
+    );
+}
+
+#[test]
+fn join_added_text() {
+    let o = document(&at(72.0, 300.0, "Boarding at"));
+    let old = o.boxed("Boarding");
+    let new = |x: f64, y: f64, text: &str| {
+        let style = pdf_core::Style { copies: vec![], ..old.styles[0].clone() };
+        let mut b = TextBox::new(Affine::translate((x, y)) * Affine::FLIP_Y, style, None);
+        o.f.type_in(&mut b, 0..0, text, None);
+        b
+    };
+    let (beside, below) = (new(130.0, 300.0, "gate 14"), new(72.0, 280.0, "Be on time"));
+    let joined = o.d.pages[0].join(&[&below, &old, &beside]).unwrap();
+    assert_eq!(joined.text(), "Boarding at gate 14\nBe on time");
+    // Only what was added.
+    let joined = o.d.pages[0].join(&[&below, &beside]).unwrap();
+    assert_eq!((joined.text().as_str(), joined.from), ("gate 14\nBe on time", None));
+}
+
+#[test]
+fn only_text_in_the_same_direction_can_be_joined() {
+    let o = document(&(at(72.0, 300.0, "Seat") + "BT /F1 10 Tf 0 1 -1 0 200 200 Tm (Stub) Tj ET"));
+    assert_eq!(o.d.pages[0].join(&[&o.boxed("Seat"), &o.boxed("Stub")]), None);
+    assert_eq!(o.d.pages[0].join(&[&o.boxed("Seat")]), None);
+    assert!(o.d.pages[0].split(&o.boxed("Seat")).is_empty());
+}
+
+/// Splits and joins boxes of real files at random. That alone must not change anything, and typing into the
+/// result has to work like in any other box.
+#[test]
+fn real_files_can_be_regrouped() {
+    for_each_real_file(|name, bytes| {
+        let source = Source::from_bytes(name, bytes, None).map_err(|e| format!("{e:?}"))?;
+        let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |n| n.parse().unwrap());
+        let mut dice = common::Dice(source.page_ids.len() as u64 + 3 + 1000 * number("SEED", 0));
+        for _ in 0..number("EDITS", 2) {
+            let index = dice.roll(source.page_ids.len());
+            let mut d = Document::default();
+            let ids = d.insert(0, &source);
+            let o = Open { d: d.only(&[ids[index]]), ids: vec![ids[index]], f: PageFonts::new(&source, index) };
+            let page = o.d.pages[0].clone();
+            let boxes = page.boxes();
+            if boxes.is_empty() || o.f.text().letters.len() > 20_000 {
+                continue;
+            }
+            let first = dice.roll(boxes.len());
+            let here = |what: &str| format!("page {index}, {what} {:?}", boxes[first].text.text());
+            let old: Vec<TextBox> = if dice.roll(2) == 0 {
+                page.split(&boxes[first].text)
+            } else {
+                let some: Vec<&TextBox> = boxes[first..].iter().take(2 + dice.roll(3)).map(|b| &*b.text).collect();
+                page.join(&some).into_iter().collect()
+            };
+            if old.is_empty() {
+                continue;
+            }
+            if put(&o, &old).pages[0].delta() != Ok(None) {
+                return Err(here("a change by only regrouping"));
+            }
+            let mut b = dice.pick(&old).clone();
+            let before = b.clone();
+            let start = dice.roll(b.chars.len() + 1);
+            let end = (start + dice.roll(4)).min(b.chars.len());
+            let text = ["2", "12 December", "a longer text, "][dice.roll(3)];
+            o.f.type_in(&mut b, start..end, text, None);
+            check(&o, &before, &b)
+                .map_err(|e| format!("{e}; {text:?} at {start}..{end} in {:?}, {}", before.text(), here("from")))?;
+        }
+        Ok(())
+    });
+}

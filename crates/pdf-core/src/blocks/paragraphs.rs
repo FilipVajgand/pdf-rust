@@ -35,9 +35,38 @@ pub(super) fn blocks(page: &PageText, mut segments: Vec<Segment>, edges: &Edges,
     let to_page = to_level.inverse();
     let mut blocks = vec![];
     for stack in guess.stacks() {
-        blocks.extend(guess.split(&stack).iter().map(|lines| guess.block(lines, &stack, to_page)));
+        for lines in guess.split(&stack) {
+            let align = if lines.len() == 1 { guess.align_of(lines[0]) } else { guess.align(&lines, &stack) };
+            blocks.push(guess.block(&lines, &stack, align, to_page));
+        }
     }
     blocks
+}
+
+/// One box for all of these lines, and which of them end where they do on purpose. A single one is held at the
+/// given side.
+pub(super) fn join(page: &PageText, segments: Vec<Segment>, align: Align, to_page: Affine) -> (Block, Vec<bool>) {
+    let to_level = to_page.inverse();
+    let area = to_level.transform_rect_bbox(page.area);
+    let edges = Edges::new(&[], to_level);
+    let guess =
+        Guess { page, segments: &segments, edges: &edges, area, margins: (0.0, 0.0), below: vec![], above: vec![] };
+    let lines: Vec<usize> = (0..segments.len()).collect();
+    let near = |p: &[Segment], of: fn(&Segment) -> f64| (of(&p[0]) - of(&p[1])).abs() < 0.1 * p[0].size;
+    let all_near = |from: usize, of: fn(&Segment) -> f64| segments[from..].windows(2).all(|p| near(p, of));
+    let (center, right) = (all_near(0, |s| (s.left + s.right) / 2.0), all_near(0, |s| s.right));
+    // The first line of a paragraph may start further right. Text that lines up nowhere is held at its left.
+    let left = all_near(1, |s| s.left) || !(center || right);
+    let stack = Stack { lines, left, center, right, gap: None };
+    let align = match align {
+        _ if segments.len() > 1 => guess.align(&stack.lines, &stack),
+        Align::Justify => Align::Left,
+        align => align,
+    };
+    let pairs = || stack.lines.windows(2);
+    let is_list = pairs().any(|p| guess.fits(&stack, p[0], p[1]));
+    let is_break = |p: &[usize]| guess.fits(&stack, p[0], p[1]) || is_list && guess.goes_on(p[0], p[1]) <= 0;
+    (guess.block(&stack.lines, &stack, align, to_page), pairs().map(is_break).collect())
 }
 
 struct Guess<'a> {
@@ -349,12 +378,12 @@ impl Guess<'_> {
         stack.lines.iter().map(|&i| width(&self.segments[i])).fold(0.0, f64::max)
     }
 
-    fn block(&self, lines: &[usize], stack: &Stack, to_page: Affine) -> Block {
+    fn block(&self, lines: &[usize], stack: &Stack, align: Align, to_page: Affine) -> Block {
         let first = &self.segments[lines[0]];
         let single = lines.len() == 1;
         let edge = if single { first.left } else { self.segments[lines[1]].left };
         let full = self.full_width(stack);
-        let align = if single { self.align_of(lines[0]) } else { self.align(lines, stack, edge, full) };
+
         let held = match align {
             Align::Left | Align::Justify => edge,
             Align::Center => (first.left + first.right) / 2.0,
@@ -375,7 +404,8 @@ impl Guess<'_> {
         }
     }
 
-    fn align(&self, lines: &[usize], stack: &Stack, edge: f64, full: f64) -> Align {
+    fn align(&self, lines: &[usize], stack: &Stack) -> Align {
+        let (edge, full) = (self.segments[lines[1]].left, self.full_width(stack));
         if !stack.left {
             return if stack.center { Align::Center } else { Align::Right };
         }
