@@ -111,3 +111,55 @@ pub fn pixel(b: &pdf_core::Bitmap, x: f64, y: f64) -> [u8; 3] {
 
 pub const WHITE: [u8; 3] = [255; 3];
 pub const BLACK: [u8; 3] = [0; 3];
+
+/// PDFs made by real programs: the ones in `tests/files`, plus whatever is in the `samples` folder
+/// (which isn't in the repository) or listed in `samples/list.txt`.
+pub fn real_files() -> Vec<(String, Vec<u8>)> {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let samples = here.join("../../samples");
+    let mut paths = vec![];
+    for folder in [here.join("tests/files"), samples.clone()] {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            paths.push(entry.path());
+        }
+    }
+    let list = std::fs::read_to_string(samples.join("list.txt")).unwrap_or_default();
+    paths.extend(list.lines().map(Into::into));
+    paths.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")));
+    paths.sort();
+    let read = |p: &std::path::PathBuf| Some((p.to_string_lossy().into_owned(), std::fs::read(p).ok()?));
+    paths.iter().filter_map(read).collect()
+}
+
+/// Runs a check on every real file at once and lists all failures together.
+pub fn for_each_real_file(check: impl Fn(&str, Vec<u8>) -> Result<(), String> + Sync) {
+    let files = std::sync::Mutex::new(real_files());
+    let failures = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+            s.spawn(|| {
+                while let Some((name, bytes)) = { files.lock().unwrap().pop() } {
+                    if let Err(e) = check(&name, bytes) {
+                        failures.lock().unwrap().push(format!("{name}: {e}"));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What Poppler reads from a PDF, or `None` if it isn't installed.
+pub fn poppler_text(pdf: &[u8]) -> Option<String> {
+    use std::{io::Write, process::*};
+    let mut c = Command::new("pdftotext")
+        .args(["-layout", "-enc", "UTF-8", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    c.stdin.take().unwrap().write_all(pdf).ok()?;
+    Some(String::from_utf8_lossy(&c.wait_with_output().ok()?.stdout).into_owned())
+}

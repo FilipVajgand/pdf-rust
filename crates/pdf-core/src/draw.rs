@@ -55,12 +55,12 @@ impl fmt::Display for DrawError {
 impl std::error::Error for DrawError {}
 
 impl Page {
-    fn original(&self) -> &PdfPage<'_> {
+    pub(crate) fn original(&self) -> &PdfPage<'_> {
         &self.source.pdf.pages()[self.index]
     }
 
     /// Clockwise quarter turns, counting the page's own rotation.
-    fn total_turns(&self) -> u8 {
+    pub(crate) fn total_turns(&self) -> u8 {
         let own = match self.original().rotation() {
             Rotation::None => 0,
             Rotation::Horizontal => 1,
