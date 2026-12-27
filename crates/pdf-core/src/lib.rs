@@ -1,5 +1,6 @@
 //! Everything the PDF editor does that isn't a window: open, draw, edit, save.
 
+mod blocks;
 pub mod content;
 mod document;
 mod draw;
@@ -9,6 +10,7 @@ mod objects;
 mod save;
 mod source;
 
+pub use blocks::{Align, Block, BlockLine};
 pub use document::{Checkpoint, Document, History, Page, PageId};
 pub use draw::{Bitmap, DrawError, Part, draw};
 pub use fonts::installed::{Face, FaceId, FontData, InstalledFonts, installed};

@@ -19,13 +19,15 @@ pub(super) fn compare(text: &mut PageText, glyphs: &[Glyph], page: &Page<'_>) {
     let mut heard = Listener::default();
     let area = page.intersected_crop_box();
     let area = Rect::new(area.x0, area.y0, area.x1, area.y1);
+    text.area = area;
     let mut context =
         Context::new(Affine::IDENTITY, area, &InterpreterCache::new(), page.xref(), interpreter_settings());
     interpret_page(page, &mut context, &mut heard);
 
     text.agrees = matches(text, glyphs, &heard, area);
     for letter in &mut text.letters {
-        letter.editable &= letter.visible && text.agrees;
+        letter.movable &= letter.visible && text.agrees;
+        letter.editable &= letter.movable;
     }
 }
 

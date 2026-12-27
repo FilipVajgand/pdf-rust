@@ -389,7 +389,8 @@ impl<'a> Walk<'a> {
                     step: if s.size == 0.0 { advance } else { advance + extra / s.size },
                     color: None,
                     visible: shown,
-                    editable: known.simple && !vertical && !missing && s.mode < 3,
+                    movable: !vertical && !missing && s.mode < 3,
+                    editable: known.simple,
                 });
                 s.step(known.advance, extra, vertical);
                 start += len;

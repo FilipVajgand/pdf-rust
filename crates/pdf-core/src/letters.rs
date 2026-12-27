@@ -18,6 +18,8 @@ pub struct PageText {
     pub letters: Vec<Letter>,
     pub shapes: Vec<Shape>,
     pub fonts: Vec<PdfFont>,
+    /// The part of the page that's shown.
+    pub area: Rect,
     /// The drawing engine puts every letter in the same place. If it doesn't, no letter is editable.
     pub agrees: bool,
 }
@@ -77,6 +79,9 @@ pub struct Letter {
     /// Red, green, blue and how solid it is. `None` for patterns and letters that aren't drawn.
     pub color: Option<[u8; 4]>,
     pub visible: bool,
+    /// It can be removed or put somewhere else, even if nobody can read it.
+    pub movable: bool,
+    /// It's also a letter people can type.
     pub editable: bool,
 }
 
