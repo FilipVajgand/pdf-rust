@@ -19,6 +19,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 
 - The Save button is at the top right, where Mac windows have it, not at the bottom right as in the sketch.
 - Suggested names skip files that exist ("(edited 2)", "(page 3)", "(2 pages)").
+- If a file can't be read or written, the app says why and what helps, such as unlocking it in the Finder or allowing access in System Settings.
 - Saving over a file keeps its tags, comments and creation date, which the Finder stores outside of it.
 - Save asks before it writes over a file that something else has changed since. If nothing changed in the window, it leaves the file alone.
 - If you remove all pages and then add others, that's a new document. Save asks for a new place and doesn't write over the old one.
@@ -130,6 +131,10 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 
 ## Known gaps
 
+- There's no autosave. If the app crashes, changes since the last save are gone.
+- Only text can be copied and pasted, not pictures or pages.
+- Attachments can't be dragged straight out of Mail, because the window only takes files that exist already. Save them first.
+- The keyboard doesn't scroll the pages, and VoiceOver has no names for the zoom buttons and the pens' colours.
 - Page labels (i, ii, 1, 2), the opening view and XMP metadata aren't kept when saving.
 - Fonts with adjustable weight only offer their normal one.
 - Only PNG and JPEG pictures can be added. For others, such as HEIC photos from a phone, the app says how to convert them.
