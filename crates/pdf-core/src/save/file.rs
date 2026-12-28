@@ -3,13 +3,46 @@
 use super::SaveError;
 use std::{
     fs::{self, File, FileTimes, Metadata},
-    hash::{BuildHasher, Hasher, RandomState},
+    hash::{BuildHasher, DefaultHasher, Hasher, RandomState},
     io::{self, Write},
     path::Path,
+    time::SystemTime,
 };
 
+/// What a file was like when it was written, to notice when something else changes it.
+#[derive(Clone, Debug)]
+pub struct Stamp {
+    size: u64,
+    date: Option<SystemTime>,
+    content: u64,
+}
+
+/// What became of a file since then.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Found {
+    Same,
+    Changed,
+    Gone,
+}
+
+impl Stamp {
+    pub fn check(&self, path: &Path) -> Found {
+        let Ok(now) = fs::metadata(path) else { return Found::Gone };
+        // Drives in a network may change the date themselves, a little after a file was written.
+        let is_same = now.len() == self.size
+            && (now.modified().ok() == self.date || fs::read(path).is_ok_and(|now| checksum(&now) == self.content));
+        if is_same { Found::Same } else { Found::Changed }
+    }
+}
+
+fn checksum(bytes: &[u8]) -> u64 {
+    let mut sum = DefaultHasher::new();
+    sum.write(bytes);
+    sum.finish()
+}
+
 /// Writes a file. The one that's there now is only replaced once the new one is complete.
-pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+pub fn write_file(path: &Path, bytes: &[u8]) -> Result<Stamp, SaveError> {
     // Write through a link instead of replacing the link itself.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let temporary = path.with_file_name(format!(".pdf-rust-{:x}", RandomState::new().build_hasher().finish()));
@@ -20,9 +53,11 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
             keep_details(path, &old, &temporary, &file);
         }
         sync(&file)?;
-        fs::rename(&temporary, path)
+        let date = file.metadata()?.modified().ok();
+        fs::rename(&temporary, path)?;
+        Ok(Stamp { size: bytes.len() as u64, date, content: checksum(bytes) })
     };
-    write().map_err(|e| {
+    write().map_err(|e: io::Error| {
         let _ = fs::remove_file(&temporary);
         e.into()
     })

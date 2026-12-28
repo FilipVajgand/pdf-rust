@@ -108,6 +108,31 @@ fn keeps_or_drops_original_password() {
     assert_eq!(chosen(&mut s), Some(SaveOptions { shrink: Shrink::Medium, password: Some("open me".into()) }));
 }
 
+/// Somebody who empties the window and starts with something else doesn't expect the last document's password.
+#[test]
+fn a_new_document_does_not_get_the_last_ones_password() {
+    let secret = secret();
+    let (kept, next) = (beside(&secret, "kept.pdf"), file("next.pdf", &simple("Next", 1)));
+    let open = beside(&secret, "open.pdf");
+    let mut s = Screen::new(from_ref(&secret));
+    unlock(&mut s);
+    s.save_to(Some(kept.clone()));
+    s.keys("cmd-s");
+    s.wait(1.);
+    s.keys("enter");
+    s.wait(1.);
+    assert!(opens_with(&kept, "open me"));
+    let at = s.thumbnail(0).center();
+    s.click(at);
+    s.keys("cmd-a backspace");
+    let place = s.pages().center();
+    s.drop_files(from_ref(&next), place);
+    s.save_to(Some(open.clone()));
+    s.keys("cmd-s");
+    s.wait(1.);
+    assert!(!is_asking(&mut s) && opens(&open) && opens_with(&kept, "open me"));
+}
+
 #[test]
 fn a_new_password() {
     let ticket = file("ticket.pdf", &simple("Ticket", 1));

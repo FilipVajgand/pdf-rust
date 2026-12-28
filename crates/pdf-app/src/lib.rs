@@ -11,6 +11,7 @@ mod page_view;
 mod project;
 mod raster;
 mod save_how;
+mod saving;
 mod shapes;
 mod sidebar;
 mod sign;
@@ -22,11 +23,12 @@ pub use dialogs::{AskWhere, AskWhich};
 pub use editor::{Notice, TextEditor};
 pub use kept::keep_in;
 pub use look::match_controls;
+pub use mac::may_end;
 pub use page_view::{PageView, Tool};
 pub use project::Project;
 pub use save_how::SaveHow;
 pub use sidebar::Sidebar;
-pub use workspace::Workspace;
+pub use workspace::{Workspace, open_files};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::*;
@@ -80,7 +82,7 @@ pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     actions::bind_keys(cx);
     cx.on_action(|_: &Open, cx| workspace::choose_and_open(cx));
-    cx.on_action(|_: &Quit, cx| workspace::quit(cx));
+    cx.on_action(|_: &Quit, cx| saving::quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     // Reading the fonts takes a moment, so start before a page needs them.
@@ -139,7 +141,7 @@ pub fn run() {
             keep_in(home.join("Library/Application Support/PDF Rust"), cx);
         }
         actions::set_menus(cx);
-        mac::before_quitting(workspace::quit, cx);
+        mac::before_quitting(saving::quit, cx);
         let paths = |urls: Vec<String>| -> Vec<PathBuf> {
             urls.iter().filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok()).collect()
         };

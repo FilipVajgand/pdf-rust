@@ -2,7 +2,7 @@
 
 use crate::raster::Rasters;
 use gpui::*;
-use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, SaveOptions, Shrink, Source, Swap};
+use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, SaveOptions, Shrink, Source, Stamp, Swap};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -20,16 +20,24 @@ pub enum ProjectEvent {
 
 impl EventEmitter<ProjectEvent> for Project {}
 
+/// Where a document was saved.
+#[derive(Clone)]
+pub struct Place {
+    pub path: PathBuf,
+    /// So that saving again doesn't change that.
+    pub how: SaveOptions,
+    /// So that you're asked when something else changed the file since then.
+    pub stamp: Stamp,
+}
+
 #[derive(Default)]
 pub struct Project {
     history: History,
     selected: Vec<PageId>,
     /// Where a selection made with Shift starts.
     anchor: Option<PageId>,
-    /// The file that Save writes to. It's unknown until the first save.
-    path: Option<PathBuf>,
-    /// How it was saved there.
-    how: SaveOptions,
+    /// The file that Save writes to. There's none before the first time.
+    place: Option<Place>,
     /// The files with a password that were in it then. You've decided whether to keep it.
     decided: Vec<Weak<Source>>,
     /// The number of the last step that was asked for.
@@ -51,6 +59,10 @@ impl Project {
 
     /// Adds files' pages before position `at`, or at the end, and selects them.
     pub fn insert(&mut self, at: Option<usize>, mut sources: &[Arc<Source>], cx: &mut Context<Self>) {
+        // After you've removed all pages, others are a new document. It doesn't belong in the old one's file.
+        if self.document().pages.is_empty() && !sources.is_empty() {
+            self.place = None;
+        }
         if self.is_new()
             && let [first, rest @ ..] = sources
         {
@@ -262,13 +274,12 @@ impl Project {
         self.history.is_saved() || self.document().pages.is_empty()
     }
 
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 
-    /// How it was saved the last time, so that saving again doesn't change that.
-    pub fn how(&self) -> &SaveOptions {
-        &self.how
+    pub fn path(&self) -> Option<&Path> {
+        Some(&self.place()?.path)
     }
 
     /// The password of a page that came in after you decided about passwords.
@@ -283,16 +294,9 @@ impl Project {
         (self.document().clone(), at)
     }
 
-    pub fn saved(
-        &mut self,
-        document: &Document,
-        at: Checkpoint,
-        path: PathBuf,
-        how: SaveOptions,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn saved(&mut self, document: &Document, at: Checkpoint, place: Place, cx: &mut Context<Self>) {
         self.history.mark_saved(at);
-        (self.path, self.how) = (Some(path), how);
+        self.place = Some(place);
         let locked = document.pages.iter().map(|page| &page.source).filter(|source| source.password.is_some());
         self.decided = locked.map(Arc::downgrade).collect();
         cx.notify();
@@ -304,7 +308,7 @@ impl Project {
 
     /// What the document is called.
     pub fn name(&self) -> String {
-        match (&self.path, self.first_source()) {
+        match (self.path(), self.first_source()) {
             (Some(path), _) => crate::dialogs::file_name(path),
             (None, Some(source)) => source.name.clone(),
             (None, None) => "PDF Rust".into(),
@@ -313,7 +317,7 @@ impl Project {
 
     /// Where a new file goes unless you pick another place: next to the first one.
     pub fn folder(&self) -> PathBuf {
-        let near = self.path.as_deref().or(self.first_source().and_then(|s| s.path.as_deref()));
+        let near = self.path().or(self.first_source().and_then(|s| s.path.as_deref()));
         let folder = near.and_then(Path::parent).filter(|f| f.is_dir()).map(Path::to_path_buf);
         folder.or_else(|| std::env::home_dir().map(|h| h.join("Desktop"))).unwrap_or_default()
     }

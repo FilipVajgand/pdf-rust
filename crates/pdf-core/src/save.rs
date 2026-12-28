@@ -14,7 +14,7 @@ use crate::{
     shrink::shrink,
 };
 use copy::{Copier, Scope};
-pub use file::write_file;
+pub use file::{Found, Stamp, write_file};
 use lopdf::{
     Dictionary, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat, dictionary,
     encryption::crypt_filters::{Aes256CryptFilter, CryptFilter},
@@ -201,7 +201,7 @@ fn build(document: &Document) -> Result<lopdf::Document, SaveError> {
 
 /// Saves to `path`. The file there is only replaced once the new one is completely written.
 pub fn save(document: &Document, path: &Path) -> Result<(), SaveError> {
-    write_file(path, &to_bytes(document)?)
+    write_file(path, &to_bytes(document)?).map(drop)
 }
 
 /// Document scripts and, unless they should stay out, attached files, from every file.

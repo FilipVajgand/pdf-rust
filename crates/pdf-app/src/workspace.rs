@@ -6,21 +6,14 @@ use crate::{
     dialogs::{self, ask, file_name, tell},
     look::{Look, SIDEBAR, TOOLBAR},
     mac,
-    save_how::{self, Start},
+    saving::{Saving, Writes},
 };
-use futures::{FutureExt, future::Shared};
 use gpui::*;
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
 };
-use pdf_core::{
-    Document, Item, OpenError, PageId, Picture, SaveOptions, Shrink, Source, kurbo::Point, to_bytes_with, write_file,
-};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use pdf_core::{Item, OpenError, PageId, Picture, Source, kurbo::Point};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 /// Where the document's name starts. The window's own buttons end at 79.
 const LEFT: Pixels = px(91.);
@@ -33,26 +26,14 @@ pub struct Workspace {
     /// Files are being opened.
     is_opening: bool,
     /// The question about unsaved changes is on screen.
-    is_closing: bool,
+    pub(crate) is_closing: bool,
     /// The list of signatures is on screen.
     pub(crate) is_signing: bool,
-    /// The question how to save a copy, while it's on screen.
+    /// A question about saving is on screen, such as where to.
+    pub(crate) is_asking: bool,
+    /// The one how to save a copy.
     pub asking_how: WeakEntity<SaveHow>,
-    /// The save that's running, if any.
-    saving: Option<Shared<Task<()>>>,
-}
-
-/// What to save.
-#[derive(Clone, Copy, PartialEq)]
-enum Saving {
-    /// The same file as before, in the same way. A new one if there's none yet.
-    Again,
-    /// A new file with everything as it is.
-    Copy,
-    /// A new file with smaller pictures.
-    Smaller,
-    /// A new file with a password.
-    Locked,
+    pub(crate) writes: Writes,
 }
 
 /// Screenshots of the Mac's sharp displays are as large on the page as on the screen.
@@ -81,12 +62,12 @@ impl Workspace {
             let this = cx.weak_entity();
             let sidebar = cx.new(|cx| Sidebar::new(project.clone(), this, cx));
 
-            cx.observe_in(&project, window, |_, project, window, cx| {
+            cx.observe_in(&project, window, |w: &mut Self, project, window, cx| {
                 let document = project.read(cx);
                 window.set_window_title(&document.name());
                 window.set_window_edited(!document.is_saved());
                 window.set_document_path(document.path());
-                mac::set_unsaved(project.entity_id(), !document.is_saved());
+                mac::set_unsaved(project.entity_id(), !w.is_done(cx));
                 cx.notify();
             })
             .detach();
@@ -101,14 +82,15 @@ impl Workspace {
                 is_opening: false,
                 is_closing: false,
                 is_signing: false,
+                is_asking: false,
                 asking_how: WeakEntity::new_invalid(),
-                saving: None,
+                writes: Writes::default(),
             }
         });
         let this = workspace.downgrade();
         cx.default_global::<Windows>().0.push((window.window_handle(), this.clone()));
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |w, cx| w.close_or_ask(window, cx)).unwrap_or(true)
+            this.update(cx, |w, cx| w.may_close(window, cx)).unwrap_or(true)
         });
         workspace.update(cx, |w, cx| {
             window.focus(&w.focus, cx);
@@ -201,125 +183,21 @@ impl Workspace {
         .detach();
     }
 
-    // Saving
-
-    /// Saves the document. Asks for a place if there's none yet. The task says whether it was saved.
-    fn save(&mut self, what: Saving, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        cx.spawn_in(window, async move |this, cx| {
-            let known = this.update(cx, |w, cx| {
-                let project = w.project.read(cx);
-                let path = project.path().filter(|_| what == Saving::Again).map(Path::to_path_buf);
-                let document = project.document().clone();
-                let last = (project.how().clone(), project.new_password());
-                (!document.pages.is_empty()).then_some((path, document, last))
-            });
-            let Ok(Some((path, document, (last, new_password)))) = known else { return false };
-            let how = how_to_save(&this, what, path.is_some(), document, last, new_password, cx).await;
-            let Some(how) = how else { return false };
-            let path = match path {
-                Some(path) => path,
-                None => {
-                    let suggested = this.update(cx, |w, cx| {
-                        let project = w.project.read(cx);
-                        (project.folder(), project.suggested_name(&how))
-                    });
-                    let Ok((folder, name)) = suggested else { return false };
-                    match dialogs::save_where(&folder, &name, cx).await {
-                        Some(path) => path,
-                        None => return false,
-                    }
-                }
-            };
-            let Ok((document, at)) = this.update(cx, |w, cx| w.project.update(cx, |p, _| p.to_save())) else {
-                return false;
-            };
-            let writing = write(document.clone(), how.clone(), path.clone(), cx);
-            // Closing the window waits for this.
-            let (done, wait) = futures::channel::oneshot::channel::<()>();
-            let _ = this.update(cx, |w, cx| w.saving = Some(cx.background_spawn(async { _ = wait.await }).shared()));
-            let is_saved = writing.await;
-            if is_saved {
-                let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.saved(&document, at, path, how, cx)));
-            }
-            drop(done);
-            is_saved
-        })
-    }
-
-    /// Saves the selected pages as a file of their own.
-    fn save_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.project.read(cx);
-        if project.selected().is_empty() {
-            return;
-        }
-        let document = project.document().only(project.selected());
-        let (folder, name) = (project.folder(), project.suggested_name_for_selected());
-        cx.spawn_in(window, async move |this, cx| {
-            let password = document.pages.iter().find_map(|page| page.source.password.clone());
-            let last = SaveOptions::default();
-            if let Some(how) = how_to_save(&this, Saving::Copy, false, document.clone(), last, password, cx).await
-                && let Some(path) = dialogs::save_where(&folder, &name, cx).await
-                && write(document, how, path.clone(), cx).await
-            {
-                // Nothing else in the window changes, so say it.
-                let text = SharedString::from(format!("Saved “{}”", file_name(&path)));
-                let _ = cx.update(|window, cx| window.push_notification(Notification::success(text), cx));
-            }
-        })
-        .detach();
-    }
-
-    // Closing
-
-    /// Whether the window can close right now. If not, it asks what to do with the changes.
-    fn close_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.project.read(cx).is_saved() && self.saving.is_none() {
-            return true;
-        }
-        let closing = self.may_close(window, cx);
-        cx.spawn_in(window, async move |_, cx| {
-            if closing.await {
-                let _ = cx.update(|window, _| window.remove_window());
-            }
-        })
-        .detach();
-        false
-    }
-
-    /// Asks about unsaved changes. The task says whether the window may close.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        if std::mem::replace(&mut self.is_closing, true) {
-            return Task::ready(false);
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Some(saving)) = this.update(cx, |w, _| w.saving.take()) {
-                saving.await;
-            }
-            let unsaved = this.update(cx, |w, cx| {
-                let project = w.project.read(cx);
-                (!project.is_saved()).then(|| project.name())
-            });
-            let may_close = if let Ok(Some(name)) = unsaved {
-                let text = format!("Save your changes to “{name}”?");
-                let answers =
-                    [PromptButton::ok("Save"), PromptButton::new("Don't save"), PromptButton::cancel("Cancel")];
-                match ask(PromptLevel::Warning, &text, "", &answers, cx).await {
-                    Some(0) => match this.update_in(cx, |w, window, cx| w.save(Saving::Again, window, cx)) {
-                        Ok(saving) => saving.await,
-                        Err(_) => false,
-                    },
-                    Some(1) => true,
-                    _ => false,
-                }
-            } else {
-                true
-            };
-            let _ = this.update(cx, |w, _| w.is_closing = false);
-            may_close
-        })
-    }
-
     // What it looks like
+
+    /// How many pages there are, and whether they're saved.
+    pub fn state(&self, cx: &App) -> String {
+        let project = self.project.read(cx);
+        let pages = match project.document().pages.len() {
+            1 => "1 page".to_owned(),
+            n => format!("{n} pages"),
+        };
+        match project.is_saved() {
+            _ if self.writes.is_slow => format!("{pages} · Saving…"),
+            true => pages,
+            false => format!("{pages} · Edited"),
+        }
+    }
 
     /// The tools, with their names if there's room.
     fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -352,17 +230,13 @@ impl Workspace {
             return TitleBar::new().h(TOOLBAR);
         }
         let is_saved = project.is_saved();
-        let pages = match project.document().pages.len() {
-            1 => "1 page".to_owned(),
-            n => format!("{n} pages"),
-        };
-        let state = if is_saved { pages } else { format!("{pages} · Edited") };
+
         let line = |size, height| div().truncate().text_size(px(size)).line_height(px(height));
         // The tools start where the pages do, unless the name is longer.
         let name = div()
             .min_w(SIDEBAR - LEFT)
             .child(line(13., 17.).font_weight(FontWeight::SEMIBOLD).child(project.name()))
-            .child(line(11., 14.).text_color(look.faint).child(state));
+            .child(line(11., 14.).text_color(look.faint).child(self.state(cx)));
         let zoom = self.view.read(cx).zoom(cx);
         let zoom_button = |id: &'static str, icon: IconName, action: Box<dyn Action>| {
             let button = Button::new(id).ghost().small().icon(icon);
@@ -452,7 +326,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &SaveLocked, window, cx| w.save(Saving::Locked, window, cx).detach()))
             .on_action(cx.listener(|w, _: &SaveSelectedPages, window, cx| w.save_selected(window, cx)))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
-                if w.close_or_ask(window, cx) {
+                if w.may_close(window, cx) {
                     window.remove_window();
                 }
             }))
@@ -491,16 +365,19 @@ impl Render for Workspace {
 
 // Things that concern all windows
 
+/// The windows that are open, in the order in which they were opened.
+pub(crate) fn open_windows(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+    let windows = &mut cx.default_global::<Windows>().0;
+    windows.retain(|(_, workspace)| workspace.upgrade().is_some());
+    windows.iter().filter_map(|(window, workspace)| Some((*window, workspace.upgrade()?))).collect()
+}
+
 /// Opens each file in a window of its own. A window that's still empty is used first.
 pub fn open_files(files: &[PathBuf], cx: &mut App) {
     for file in files {
-        let windows = std::mem::take(&mut cx.default_global::<Windows>().0);
-        let windows: Vec<_> = windows.into_iter().filter(|(_, w)| w.upgrade().is_some()).collect();
-        cx.set_global(Windows(windows.clone()));
-        let empty = windows.into_iter().find_map(|(window, workspace)| {
-            let workspace = workspace.upgrade()?;
+        let empty = open_windows(cx).into_iter().find(|(_, workspace)| {
             let w = workspace.read(cx);
-            (!w.is_opening && w.project.read(cx).is_new()).then_some((window, workspace))
+            !w.is_opening && w.project.read(cx).is_new()
         });
         let Some((window, workspace)) = empty else {
             crate::open_window(vec![file.clone()], cx);
@@ -519,31 +396,6 @@ pub fn choose_and_open(cx: &mut App) {
     cx.spawn(async move |cx| {
         let files = choosing.await;
         cx.update(|cx| open_files(&files, cx));
-    })
-    .detach();
-}
-
-/// Ends the app, after asking about unsaved changes in every window.
-pub fn quit(cx: &mut App) {
-    let windows = cx.default_global::<Windows>().0.clone();
-    cx.spawn(async move |cx| {
-        for (window, workspace) in windows {
-            let asking = window.update(cx, |_, window, cx| {
-                let workspace = workspace.upgrade()?;
-                let is_saved = workspace.read(cx).project.read(cx).is_saved();
-                if !is_saved {
-                    window.activate_window();
-                }
-                Some(workspace.update(cx, |w, cx| w.may_close(window, cx)))
-            });
-            if let Ok(Some(asking)) = asking
-                && !asking.await
-            {
-                return;
-            }
-        }
-        mac::forget_unsaved();
-        cx.update(|cx| cx.quit());
     })
     .detach();
 }
@@ -639,58 +491,4 @@ pub async fn say_refused(files: &[(PathBuf, String)], cx: &mut AsyncWindowContex
         }
     };
     tell(PromptLevel::Warning, &title, &detail, cx).await;
-}
-
-/// How to save a document: like the last time, unless there's something to ask. `None` if you'd rather not.
-async fn how_to_save(
-    this: &WeakEntity<Workspace>,
-    what: Saving,
-    is_known: bool,
-    document: Document,
-    last: SaveOptions,
-    new_password: Option<String>,
-    cx: &mut AsyncWindowContext,
-) -> Option<SaveOptions> {
-    let had_password = document.pages.iter().find_map(|page| page.source.password.clone());
-    let password = last.password.clone().or(new_password.clone());
-    let must_ask = match what {
-        Saving::Again if is_known => new_password.is_some(),
-        Saving::Again | Saving::Copy => had_password.is_some() || password.is_some(),
-        Saving::Smaller | Saving::Locked => true,
-    };
-    let shrink = match what {
-        Saving::Copy => Shrink::None,
-        Saving::Smaller if last.shrink == Shrink::None => Shrink::Medium,
-        _ => last.shrink,
-    };
-    if !must_ask {
-        return Some(SaveOptions { shrink, password });
-    }
-    let start = Start {
-        shrink,
-        is_locked: password.is_some() || what == Saving::Locked,
-        password: password.or(had_password),
-        is_typing: what == Saving::Locked,
-        button: if is_known { "Save" } else { "Save as…" },
-    };
-    save_how::ask(this, document, start, cx).await
-}
-
-/// Writes a file in the background. Says so if that fails.
-fn write(document: Document, how: SaveOptions, path: PathBuf, cx: &mut AsyncWindowContext) -> Task<bool> {
-    let writing = cx.background_spawn({
-        let path = path.clone();
-        async move { write_file(&path, &to_bytes_with(&document, &how)?) }
-    });
-    cx.spawn(async move |cx| match writing.await {
-        Ok(()) => {
-            let _ = cx.update(|_, cx| cx.add_recent_document(&path));
-            true
-        }
-        Err(e) => {
-            let title = format!("“{}” couldn't be saved.", file_name(&path));
-            tell(PromptLevel::Warning, &title, &e.to_string(), cx).await;
-            false
-        }
-    })
 }

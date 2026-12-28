@@ -281,8 +281,8 @@ fn closing_with_changes_asks_first() {
         let mut s = Screen::new(&[original.clone()]);
         let at = s.thumbnail(0).center();
         s.click(at);
-        s.keys("backspace cmd-w");
-        assert_eq!(s.question().unwrap(), "Save your changes to “a.pdf”?");
+        s.keys("backspace cmd-w cmd-w");
+        assert_eq!((s.question().unwrap().as_str(), s.questions()), ("Save your changes to “a.pdf”?", 1));
         s
     };
     let mut s = changed();
@@ -395,8 +395,8 @@ fn quitting_with_changes_asks_first() {
     s.keys("cmd-r cmd-q");
     assert_eq!(s.question().unwrap(), "Save your changes to “a.pdf”?");
     s.keys("cmd-q");
+    assert_eq!(s.questions(), 1);
     s.answer("Cancel");
-    assert_eq!(s.question(), None, "it asks once");
     assert!(s.is_open());
 }
 

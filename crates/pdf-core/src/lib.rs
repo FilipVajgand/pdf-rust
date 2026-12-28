@@ -45,7 +45,7 @@ pub use marked::{letters_between, word_at};
 pub use marks::{Mark, MarkKind, MarkPart};
 pub use objects::NewObjects;
 pub use picture::{NotAPicture, Picture};
-pub use save::{SaveError, SaveOptions, is_password, save, sizes, to_bytes, to_bytes_with, write_file};
+pub use save::{Found, SaveError, SaveOptions, Stamp, is_password, save, sizes, to_bytes, to_bytes_with, write_file};
 pub use shrink::Shrink;
 pub use signature::off_paper;
 pub use source::{OpenError, Source};

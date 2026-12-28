@@ -4,12 +4,21 @@
 #[path = "../../../pdf-core/tests/common/mod.rs"]
 pub mod pdf;
 
+use futures::channel::oneshot;
 use gpui::*;
 use gpui_component::WindowExt;
 use pdf::PdfBuilder;
 use pdf_app::{Notice, PageView, Project, SaveHow, TextEditor, Workspace};
 use pdf_core::{Edit, Item, PageId, PageText, Source, TextBox, kurbo};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+/// Stands in for the Mac's own window that asks where to save.
+pub type SaveDialog = oneshot::Sender<Result<Option<PathBuf>>>;
 
 pub struct Screen {
     pub cx: HeadlessAppContext,
@@ -39,7 +48,11 @@ impl Render for Question {
 }
 
 #[derive(Default)]
-struct Asked(Option<Entity<Question>>);
+struct Asked {
+    now: Option<Entity<Question>>,
+    /// How many there were so far.
+    count: usize,
+}
 
 impl Global for Asked {}
 
@@ -166,7 +179,8 @@ impl Screen {
                 let text = [message, detail.unwrap_or_default()].join("\n").trim().to_owned();
                 let answers = answers.iter().map(|a| a.label().to_string()).collect();
                 let question = cx.new(|cx| Question { text, answers, focus: cx.focus_handle() });
-                cx.set_global(Asked(Some(question.clone())));
+                let asked = cx.global_mut::<Asked>();
+                (asked.now, asked.count) = (Some(question.clone()), asked.count + 1);
                 handle.with_view(question, window, cx)
             });
         });
@@ -313,36 +327,85 @@ impl Screen {
 
     /// The question on screen, if there is one.
     pub fn question(&mut self) -> Option<String> {
-        self.cx.update(|cx| cx.global::<Asked>().0.clone().map(|q| q.read(cx).text.clone()))
+        self.cx.update(|cx| cx.global::<Asked>().now.clone().map(|q| q.read(cx).text.clone()))
+    }
+
+    /// How many questions there were so far.
+    pub fn questions(&mut self) -> usize {
+        self.cx.update(|cx| cx.global::<Asked>().count)
     }
 
     pub fn answer(&mut self, answer: &str) {
+        self.reply(answer);
+        self.settle();
+    }
+
+    /// Answers without waiting for what comes next.
+    pub fn reply(&mut self, answer: &str) {
         self.cx.update(|cx| {
-            let question = cx.global_mut::<Asked>().0.take().expect("there is a question");
+            let question = cx.global_mut::<Asked>().now.take().expect("there is a question");
             question.update(cx, |q, cx| {
                 let index = q.answers.iter().position(|a| a == answer);
                 cx.emit(PromptResponse(index.unwrap_or_else(|| panic!("no {answer:?} in {:?}", q.answers))));
             });
         });
-        self.settle();
     }
 
     /// Answers the save dialog with this path, and returns what the app suggested once it has asked.
-    pub fn save_to(&mut self, path: Option<PathBuf>) -> std::rc::Rc<std::cell::RefCell<Option<PathBuf>>> {
-        let suggested = std::rc::Rc::new(std::cell::RefCell::new(None));
+    pub fn save_to(&mut self, path: Option<PathBuf>) -> Rc<RefCell<Option<PathBuf>>> {
+        let suggested = Rc::new(RefCell::new(None));
         let seen = suggested.clone();
-        self.cx.update(|cx| {
-            cx.set_global(pdf_app::AskWhere(Box::new(move |folder, name| {
-                *seen.borrow_mut() = Some(folder.join(name));
-                path.clone()
-            })))
+        self.when_asked_where(move |path_suggested, dialog| {
+            *seen.borrow_mut() = Some(path_suggested);
+            let _ = dialog.send(Ok(path.clone()));
         });
         suggested
+    }
+
+    /// Lets the save dialogs stay open. They're all in the list, and wait for an answer.
+    pub fn save_later(&mut self) -> Rc<RefCell<Vec<SaveDialog>>> {
+        let open = Rc::new(RefCell::new(vec![]));
+        let all = open.clone();
+        self.when_asked_where(move |_, dialog| all.borrow_mut().push(dialog));
+        open
+    }
+
+    fn when_asked_where(&mut self, asked: impl Fn(PathBuf, SaveDialog) + 'static) {
+        let ask = move |folder: &Path, name: &str| {
+            let (dialog, answer) = oneshot::channel();
+            asked(folder.join(name), dialog);
+            answer
+        };
+        self.cx.update(|cx| cx.set_global(pdf_app::AskWhere(Box::new(ask))));
     }
 
     /// Answers the next dialogs that ask for files with these.
     pub fn choose_files(&mut self, files: Vec<PathBuf>) {
         self.cx.update(|cx| cx.set_global(pdf_app::AskWhich(Box::new(move || files.clone()))));
+    }
+
+    pub fn here(&self) -> (AnyWindowHandle, Entity<Workspace>) {
+        (self.window, self.workspace.clone())
+    }
+
+    /// From now on, everything is about this window.
+    pub fn go_to(&mut self, window: &(AnyWindowHandle, Entity<Workspace>)) {
+        (self.window, self.workspace) = window.clone();
+    }
+
+    /// Opens a file like the Finder does, in a window of its own, and goes there.
+    pub fn open_window(&mut self, file: PathBuf) -> (AnyWindowHandle, Entity<Workspace>) {
+        let before = self.cx.update(|cx| cx.windows());
+        self.cx.update(|cx| pdf_app::open_files(&[file], cx));
+        self.settle();
+        let now = self.cx.update(|cx| cx.windows());
+        let window = now.into_iter().find(|window| !before.contains(window)).expect("there's a new window");
+        let workspace = self.cx.update_window(window, |root, _, cx| {
+            let root = root.downcast::<gpui_component::Root>().unwrap();
+            root.read(cx).view().clone().downcast::<Workspace>().unwrap()
+        });
+        self.go_to(&(window, workspace.unwrap()));
+        self.here()
     }
 
     pub fn is_open(&mut self) -> bool {
@@ -449,10 +512,55 @@ impl Screen {
         self.cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).unwrap()
     }
 
+    pub fn focused(&mut self) -> FocusHandle {
+        self.cx.update_window(self.window, |_, window, cx| window.focused(cx)).unwrap().expect("something is focused")
+    }
+
+    pub fn focus(&mut self, on: &FocusHandle) {
+        self.cx.update_window(self.window, |_, window, cx| window.focus(on, cx)).unwrap();
+        self.settle();
+    }
+
     /// Does what a menu item does.
     pub fn act(&mut self, action: impl Action) {
-        self.cx.update_window(self.window, |_, window, cx| window.dispatch_action(Box::new(action), cx)).unwrap();
+        self.start(action);
         self.settle();
+    }
+
+    /// The same, but it doesn't wait for anything that this starts.
+    pub fn start(&mut self, action: impl Action) {
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_action(Box::new(action), cx)).unwrap();
+    }
+
+    /// Lets one piece of the work that's waiting run, picked at random. Returns whether there was any.
+    pub fn step(&mut self) -> bool {
+        self.cx.background_executor().tick()
+    }
+
+    /// How much is waiting to be done in the background.
+    pub fn in_background(&self) -> usize {
+        self.cx.background_executor().dispatcher().as_test().unwrap().scheduler().pending_task_counts().1
+    }
+
+    /// Lets the clock go on to where the next thing is due, without doing any of the work that's waiting.
+    pub fn let_time_pass_meanwhile(&mut self) {
+        let dispatcher = self.cx.background_executor().dispatcher().clone();
+        dispatcher.as_test().unwrap().advance_clock_to_next_timer();
+    }
+
+    /// Turns the first page, without waiting for anything.
+    pub fn turn(&mut self) {
+        let id = self.page_id(0);
+        self.change(|p, cx| {
+            p.select(vec![id], cx);
+            p.rotate(1, cx);
+        });
+    }
+
+    /// Changes the document, without waiting for anything.
+    pub fn change(&mut self, f: impl FnOnce(&mut Project, &mut Context<Project>)) {
+        let workspace = self.workspace.clone();
+        self.cx.update(|cx| workspace.read(cx).project.clone().update(cx, f));
     }
 
     pub fn is_editing(&mut self) -> bool {

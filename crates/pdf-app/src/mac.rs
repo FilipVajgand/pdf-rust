@@ -26,6 +26,11 @@ pub fn set_unsaved(document: EntityId, unsaved: bool) {
     };
 }
 
+/// Whether nothing would be lost if the app ended now.
+pub fn may_end() -> bool {
+    UNSAVED.lock().unwrap().is_empty()
+}
+
 /// Lets the app end, now that everyone was asked.
 pub fn forget_unsaved() {
     UNSAVED.lock().unwrap().clear();
@@ -57,7 +62,7 @@ pub fn before_quitting(quit: impl Fn(&mut App) + 'static, cx: &mut App) {
 extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
     const CANCEL: usize = 0;
     const NOW: usize = 1;
-    if UNSAVED.lock().unwrap().is_empty() {
+    if may_end() {
         return NOW;
     }
     if let Some(ask) = ASK.get() {

@@ -7,17 +7,24 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - The page list shows two pages per row, so six ticket pages fit without scrolling.
 - Files dropped together are one step to undo. Undo never takes the first file away, because an empty window would look like a loss.
 - Scrolling selects the page in the middle of the view, unless several are selected. Rotate and Delete then mean the page you're looking at.
-- A merge that isn't saved counts as unsaved, so closing asks.
-- Suggested names skip files that exist ("(edited 2)", "(page 3)", "(2 pages)").
-- The Save button is at the top right, where Mac windows have it, not at the bottom right as in the sketch.
 - The app stays open without a window, like other Mac apps. It doesn't make itself the default app for PDFs.
-- Quitting from the Dock and logging out ask about unsaved changes too.
 - "This file is locked" and "this file is signed" are said once per file while the app runs. Several such files in one drop are one question.
 - Attached files and document scripts are carried over. An e-invoice without its data file would be worthless. Only "Save Selected Pages As…" leaves attached files out: nothing in the window shows them, so you'd give them away without knowing.
 - A digital signature's picture stays as a plain stamp, and the signature itself goes. Saving breaks it in any case, and a broken one shows up as an error in Acrobat. *If wrong: the field can't be signed again.*
 - A page taken out of a file brings only the pictures and fonts it uses. One real file saved every single page with 1.9 MB before. *If wrong: a page could lose something that other programs find in an unusual way. 426 single pages of 90 real files look the same as before.*
-- Files are saved as PDF 1.7, or 2.0 if one of them was.
+
+## Saving and closing
+
+- The Save button is at the top right, where Mac windows have it, not at the bottom right as in the sketch.
+- Suggested names skip files that exist ("(edited 2)", "(page 3)", "(2 pages)").
 - Saving over a file keeps its tags, comments and creation date, which the Finder stores outside of it.
+- Save asks before it writes over a file that something else has changed since. If nothing changed in the window, it leaves the file alone.
+- If you remove all pages and then add others, that's a new document. Save asks for a new place and doesn't write over the old one.
+- A window writes one file after another, so the newest version ends up on the disk. If that takes longer than 0.3 seconds, "Saving…" shows below the name.
+- A merge that isn't saved counts as unsaved, so closing asks.
+- Quitting from the Dock and logging out ask about unsaved changes too.
+- When you quit, windows with unsaved changes close one by one as you answer. *If wrong: after "Cancel" at a later one, you have to open the earlier ones again.*
+- Files are saved as PDF 1.7, or 2.0 if one of them was.
 
 ## Text that's already there
 

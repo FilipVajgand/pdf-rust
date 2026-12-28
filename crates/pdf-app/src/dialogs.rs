@@ -18,8 +18,8 @@ use std::{
 /// Tests do that.
 pub struct AskWhere(pub Box<WhereToSave>);
 
-/// Takes a folder and a suggested name.
-type WhereToSave = dyn Fn(&Path, &str) -> Option<PathBuf>;
+/// Takes a folder and a suggested name, and answers like the Mac's dialog.
+type WhereToSave = dyn Fn(&Path, &str) -> oneshot::Receiver<Result<Option<PathBuf>>>;
 
 impl Global for AskWhere {}
 
@@ -43,18 +43,11 @@ pub fn choose_files(button: &'static str, several: bool, cx: &App) -> impl Futur
 
 /// Asks where to save, and suggests a name.
 pub async fn save_where(folder: &Path, name: &str, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
-    let asking = cx
-        .update(|_, cx| {
-            if let Some(ask) = cx.try_global::<AskWhere>() {
-                return Err(ask.0(folder, name));
-            }
-            Ok(cx.prompt_for_new_path(folder, Some(name)))
-        })
-        .ok()?;
-    let mut path = match asking {
-        Ok(panel) => panel.await.ok()?.ok()??,
-        Err(answer) => answer?,
-    };
+    let asking = cx.update(|_, cx| match cx.try_global::<AskWhere>() {
+        Some(ask) => ask.0(folder, name),
+        None => cx.prompt_for_new_path(folder, Some(name)),
+    });
+    let mut path = asking.ok()?.await.ok()?.ok()??;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         path.as_mut_os_string().push(".pdf");
         // The dialog asked about replacing a file with the name as typed, not about this one.

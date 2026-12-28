@@ -233,10 +233,6 @@ pub(crate) async fn ask(
     let (answer, answered) = oneshot::channel();
     let answer = Rc::new(Cell::new(Some(answer)));
     let show = |w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        // One is enough.
-        if w.asking_how.upgrade().is_some() {
-            return;
-        }
         let how = cx.new(|cx| SaveHow::new(document, &start, window, cx));
         w.asking_how = how.downgrade();
         let is_new = Cell::new(true);

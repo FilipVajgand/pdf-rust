@@ -2,7 +2,9 @@ mod common;
 
 use common::{BLACK, PdfBuilder, WHITE, bytes, for_each_real_file, open, pixel, poppler_text, simple, text_page};
 use lopdf::{Dictionary, Object, ObjectId, Stream, StringFormat, dictionary};
-use pdf_core::{Document, Edit, PageFonts, SaveOptions, Source, draw, save, to_bytes, to_bytes_with};
+use pdf_core::{
+    Document, Edit, Found, PageFonts, SaveOptions, Source, draw, save, to_bytes, to_bytes_with, write_file,
+};
 use std::{collections::HashSet, path::PathBuf};
 
 fn text(s: &str) -> Object {
@@ -306,6 +308,40 @@ fn hidden_layers_stay_hidden() {
         let b = draw(&d.pages[page], 1.0, None).unwrap();
         assert_eq!((pixel(&b, 25.0, 25.0), pixel(&b, 75.0, 25.0)), (BLACK, WHITE), "page {page}");
     }
+}
+
+#[test]
+fn a_file_knows_whether_others_changed_it() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stamp");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("a.pdf");
+    let _ = std::fs::remove_file(&path);
+    let mine = b"what this program wrote";
+    let stamp = write_file(&path, mine).unwrap();
+    assert_eq!(stamp.check(&path), Found::Same);
+    let date = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let touch = |seconds| {
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(date + std::time::Duration::from_secs(seconds)).unwrap();
+    };
+    // Only the date is another one. Drives in a network do that by themselves.
+    touch(10);
+    assert_eq!(stamp.check(&path), Found::Same);
+    std::fs::write(&path, b"what that program wrote").unwrap();
+    touch(10);
+    assert_eq!(stamp.check(&path), Found::Changed);
+    // Some drives count in whole seconds, so the date alone doesn't tell.
+    std::fs::write(&path, b"something longer than before").unwrap();
+    touch(0);
+    assert_eq!(stamp.check(&path), Found::Changed);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(stamp.check(&path), Found::Gone);
+    // It may come back the way it was, for example from the trash.
+    std::fs::write(&path, mine).unwrap();
+    assert_eq!(stamp.check(&path), Found::Same);
+    // What's there can't be read, so nobody knows.
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    assert_eq!(stamp.check(&path), Found::Changed);
 }
 
 #[test]
