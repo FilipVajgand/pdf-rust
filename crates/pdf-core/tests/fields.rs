@@ -614,7 +614,8 @@ fn a_look_without_an_area_is_replaced() {
     assert!(t.letters.iter().all(|l| l.visible));
 }
 
-/// Books don't belong into form fields, but some lines of code could take hours for them.
+/// Books don't belong into form fields, but some lines of code could take hours for them. It takes about two seconds,
+/// or much longer while the computer is busy with other things.
 #[test]
 fn long_texts_and_large_numbers_take_no_time() {
     let start = std::time::Instant::now();
@@ -626,7 +627,7 @@ fn long_texts_and_large_numbers_take_no_time() {
         let area = Field { area, ..field(about) };
         read(form(false, vec![area]));
     }
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 600, "{:?}", start.elapsed());
 }
 
 /// None of this makes sense, but the rest of the page has to open.

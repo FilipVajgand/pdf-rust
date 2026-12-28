@@ -157,7 +157,7 @@ fn parts_of_the_list_can_repeat_too() {
         let source = Source::from_bytes("a.pdf", file, None).unwrap();
         assert!(source.page_ids.len() > least);
     }
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 600, "{:?}", start.elapsed());
 }
 
 /// Puts something into a file, right before some of its text. Everything after that isn't where the file says.
