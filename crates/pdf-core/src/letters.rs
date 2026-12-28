@@ -244,6 +244,11 @@ impl Letter {
         self.matrix * Point::ORIGIN
     }
 
+    /// Where most of its ink is, on the page.
+    pub(crate) fn middle(&self) -> Point {
+        self.matrix * Point::new(self.advance / 2.0, 0.25)
+    }
+
     /// Roughly the area it covers, in its own space.
     pub fn area(&self) -> Rect {
         Rect::new(0.0, -0.2, self.advance.max(0.05), 0.75)

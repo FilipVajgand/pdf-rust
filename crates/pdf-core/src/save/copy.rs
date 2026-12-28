@@ -2,7 +2,7 @@
 
 use super::{names, used::only_used};
 use crate::{
-    Delta, Document, Page,
+    Delta, Document, Page, Source,
     objects::{get, get_array, get_dict, inherited, is_name, resolve},
 };
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
@@ -38,6 +38,8 @@ impl Scope {
 
 pub struct Original<'a> {
     pub doc: &'a lopdf::Document,
+    /// The notes and form fields of all its pages.
+    notes: &'a HashSet<ObjectId>,
     destinations: HashMap<&'a [u8], &'a Object>,
     /// Where each of its pages went: (repeat, new page).
     placed: HashMap<ObjectId, Vec<(usize, ObjectId)>>,
@@ -54,8 +56,12 @@ pub struct Copier<'a> {
     pub out: lopdf::Document,
     pub sources: Vec<Original<'a>>,
     pub pages: Vec<Placed<'a>>,
+    /// The notes on pages in the document.
+    pub notes: HashSet<(Scope, ObjectId)>,
     /// Form fields and their parts that belong to pages in the document.
     pub fields: HashSet<(Scope, ObjectId)>,
+    /// Notes that aren't what they were in their file.
+    changed: HashMap<(Scope, ObjectId), &'a Object>,
     ids: HashMap<(Scope, ObjectId), ObjectId>,
     /// The first place where each part of a picture was seen.
     pictures: HashMap<(u64, u8), (Scope, ObjectId)>,
@@ -66,10 +72,10 @@ impl<'a> Copier<'a> {
     pub fn new(document: &'a Document, deltas: &'a [Option<Arc<Delta>>]) -> Self {
         let mut out = lopdf::Document::with_version("1.7");
         let (mut sources, mut pages) = (Vec::<Original>::new(), vec![]);
-        let mut known = HashMap::new();
+        let (mut known, mut changed) = (HashMap::new(), HashMap::new());
         for (page, delta) in document.pages.iter().zip(deltas) {
             let source = *known.entry(Arc::as_ptr(&page.source)).or_insert_with(|| {
-                sources.push(Original::new(&page.source.doc));
+                sources.push(Original::new(&page.source));
                 sources.len() - 1
             });
             if page.source.doc.version == "2.0" {
@@ -77,11 +83,14 @@ impl<'a> Copier<'a> {
             }
             let id = out.new_object_id();
             let placed = sources[source].placed.entry(page.source.page_ids[page.index]).or_default();
+            let scope = Scope::Repeat(source, placed.len());
             placed.push((placed.len(), id));
-            pages.push(Placed { page, delta: delta.as_deref(), scope: Scope::Repeat(source, placed.len() - 1), id });
+            let delta = delta.as_deref();
+            changed.extend(delta.iter().flat_map(|d| &d.notes).map(|(id, note)| ((scope, *id), note)));
+            pages.push(Placed { page, delta, scope, id });
         }
-        let (fields, ids, pictures) = Default::default();
-        Self { out, sources, pages, fields, ids, pictures, queue: vec![] }
+        let (notes, fields, ids, pictures) = Default::default();
+        Self { out, sources, pages, notes, fields, changed, ids, pictures, queue: vec![] }
     }
 
     /// Each repeat of each source, in the order their first pages appear.
@@ -102,7 +111,10 @@ impl<'a> Copier<'a> {
     fn object(&self, scope: Scope, old: ObjectId) -> Option<&'a Object> {
         match scope {
             Scope::New(_, page) => self.pages[page].delta?.objects.get(&old),
-            scope => self.sources[scope.source()].doc.get_object(old).ok(),
+            scope => {
+                let there = || self.sources[scope.source()].doc.get_object(old).ok();
+                self.changed.get(&(scope, old)).copied().or_else(there)
+            }
         }
     }
 
@@ -152,11 +164,7 @@ impl<'a> Copier<'a> {
         let doc = self.sources[scope.source()].doc;
         let mut kept = vec![];
         for annotation in get_array(doc, page, b"Annots") {
-            let Ok(dict) = resolve(doc, annotation).as_dict() else { continue };
-            if is_name(doc, dict, b"Subtype", b"Link") && self.leads_nowhere(scope, dict) {
-                continue;
-            }
-            if is_signed(doc, dict) && get(doc, dict, b"AP").is_none() {
+            if !resolve(doc, annotation).as_dict().is_ok_and(|note| self.stays(scope, note)) {
                 continue;
             }
             // Some programs only find links that are objects of their own.
@@ -167,6 +175,22 @@ impl<'a> Copier<'a> {
             kept.push(new);
         }
         kept
+    }
+
+    /// Whether a note on a page is there in the new file too.
+    pub fn stays(&self, scope: Scope, note: &Dictionary) -> bool {
+        let doc = self.sources[scope.source()].doc;
+        let is_dead_link = || is_name(doc, note, b"Subtype", b"Link") && self.leads_nowhere(scope, note);
+        let is_empty_signature = || is_signed(doc, note) && get(doc, note, b"AP").is_none();
+        !is_dead_link() && !is_empty_signature()
+    }
+
+    /// Notes and form fields only come along with their page. Others can still mention one that isn't in the
+    /// document any more, such as a button that clears it.
+    fn is_left_out(&self, scope: Scope, object: &Object) -> bool {
+        let Object::Reference(id) = object else { return false };
+        let at = (scope, *id);
+        self.sources[scope.source()].notes.contains(id) && !self.notes.contains(&at) && !self.fields.contains(&at)
     }
 
     /// Whether a link or bookmark goes to a page that isn't in the document.
@@ -210,7 +234,15 @@ impl<'a> Copier<'a> {
     pub fn copy(&mut self, scope: Scope, object: &Object) -> Object {
         match object {
             Object::Reference(id) => self.reference(scope, *id).map_or(Object::Null, Object::Reference),
-            Object::Array(items) => items.iter().map(|o| self.copy(scope, o)).collect::<Vec<_>>().into(),
+            Object::Array(items) => {
+                let mut new = Vec::with_capacity(items.len());
+                for item in items {
+                    if !self.is_left_out(scope, item) {
+                        new.push(self.copy(scope, item));
+                    }
+                }
+                new.into()
+            }
             Object::Dictionary(d) => self.dictionary(scope, d).into(),
             Object::Stream(s) => Stream::new(self.dictionary(scope, &s.dict), s.content.clone()).into(),
             other => other.clone(),
@@ -226,6 +258,7 @@ impl<'a> Copier<'a> {
                 b"Dest" => self.destination(scope, value),
                 b"D" if goes_to_page => self.destination(scope, value),
                 b"Resources" | b"DR" => Some(self.copy(scope.shared(), value)),
+                _ if self.is_left_out(scope, value) => None,
                 _ => Some(self.copy(scope, value)),
             };
             if let Some(value) = value {
@@ -239,6 +272,9 @@ impl<'a> Copier<'a> {
     pub fn reference(&mut self, scope: Scope, old: ObjectId) -> Option<ObjectId> {
         if let Some(page) = self.placed(scope, old) {
             return Some(page);
+        }
+        if self.is_left_out(scope, &old.into()) {
+            return None;
         }
         let scope = match scope {
             // Changes also refer to things that are in the file.
@@ -305,8 +341,8 @@ impl<'a> Copier<'a> {
 }
 
 impl<'a> Original<'a> {
-    fn new(doc: &'a lopdf::Document) -> Self {
-        let mut destinations = HashMap::new();
+    fn new(source: &'a Source) -> Self {
+        let (doc, mut destinations) = (&source.doc, HashMap::new());
         if let Ok(root) = doc.catalog() {
             if let Some(old) = get_dict(doc, root, b"Dests") {
                 destinations.extend(old.iter().map(|(name, goal)| (name.as_slice(), goal)));
@@ -315,8 +351,35 @@ impl<'a> Original<'a> {
                 destinations.extend(names::entries(doc, tree));
             }
         }
-        Self { doc, destinations, placed: HashMap::new() }
+        let notes = source.notes.get_or_init(|| notes(source));
+        Self { doc, notes, destinations, placed: HashMap::new() }
     }
+}
+
+/// The notes on all pages of a file, its form fields, and what those are parts of.
+fn notes(source: &Source) -> HashSet<ObjectId> {
+    let doc = &source.doc;
+    let mut all = HashSet::new();
+    let form = doc.catalog().ok().and_then(|root| get_dict(doc, root, b"AcroForm"));
+    let mut next: Vec<&Object> = form.map_or(&[][..], |form| get_array(doc, form, b"Fields")).iter().collect();
+    while let Some(field) = next.pop() {
+        let Some(id) = field.as_reference().ok().filter(|&id| all.insert(id)) else { continue };
+        next.extend(doc.get_dictionary(id).map_or(&[][..], |field| get_array(doc, field, b"Kids")));
+    }
+    for page in source.page_ids.iter().filter_map(|&page| doc.get_dictionary(page).ok()) {
+        for note in get_array(doc, page, b"Annots") {
+            let mut next = note.as_reference().ok();
+            while let Some(id) = next.filter(|&id| all.insert(id)) {
+                next = parent(doc, id);
+            }
+        }
+    }
+    all
+}
+
+/// The form field that another one is a part of.
+pub fn parent(doc: &lopdf::Document, field: ObjectId) -> Option<ObjectId> {
+    doc.get_dictionary(field).ok()?.get(b"Parent").ok()?.as_reference().ok()
 }
 
 /// Whether this is a signature field that has been signed.

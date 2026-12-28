@@ -30,8 +30,8 @@ struct Piece {
     blank: bool,
 }
 
-impl Changes<'_> {
-    pub fn text(&mut self, b: &TextBox) {
+impl<'a> Changes<'a> {
+    pub fn text(&mut self, b: &'a TextBox) {
         if b.from.is_none() && !b.has_text() {
             return;
         }
@@ -55,6 +55,7 @@ impl Changes<'_> {
         }
         let stays = kept.iter().any(|id| !blank(id));
         self.removed.extend(gone);
+        self.texts.push(b);
 
         let old: Vec<(usize, Rect)> =
             letters.iter().map(|&id| &self.t.letters[id]).map(|l| (l.show, l.on_page())).collect();

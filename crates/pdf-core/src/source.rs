@@ -36,6 +36,8 @@ pub struct Source {
     pub(crate) boxes: Vec<OnceLock<Vec<PageBox>>>,
     /// Lists of fonts and pictures that several pages have in common.
     pub(crate) shared_lists: OnceLock<HashSet<ObjectId>>,
+    /// The notes and form fields of all pages.
+    pub(crate) notes: OnceLock<HashSet<ObjectId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,9 +126,23 @@ impl Source {
         let signed = doc.objects.values().any(is_filled_signature);
         let texts = page_ids.iter().map(|_| OnceLock::new()).collect();
         let boxes = page_ids.iter().map(|_| OnceLock::new()).collect();
-        let (name, path, shared_lists) = (name.into(), None, OnceLock::new());
+        let (shared_lists, notes) = Default::default();
         let password = password.filter(|_| had_password).map(Into::into);
-        Ok(Self { name, path, bytes, doc, pdf, page_ids, password, restricted, signed, texts, boxes, shared_lists })
+        Ok(Self {
+            name: name.into(),
+            path: None,
+            bytes,
+            doc,
+            pdf,
+            page_ids,
+            password,
+            restricted,
+            signed,
+            texts,
+            boxes,
+            shared_lists,
+            notes,
+        })
     }
 }
 

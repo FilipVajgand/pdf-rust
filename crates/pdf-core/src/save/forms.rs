@@ -1,21 +1,25 @@
 //! Form fields.
 
-use super::copy::{Copier, Scope, is_signed};
+use super::copy::{Copier, Scope, is_signed, parent};
 use crate::objects::{get, get_array, get_dict, is_name, resolve};
 use lopdf::{Dictionary, Object, ObjectId, decode_text_string, dictionary};
 use std::collections::HashMap;
 
-/// Marks the fields that are on pages in the document, before anything is copied.
+/// Marks the notes and fields that are on pages in the document, before anything is copied.
 pub fn choose(copier: &mut Copier) {
     for page in 0..copier.pages.len() {
         let scope = copier.pages[page].scope;
         let doc = copier.sources[scope.source()].doc;
         let Some(dict) = copier.old_page(page) else { continue };
         for annotation in get_array(doc, dict, b"Annots") {
-            let (Ok(id), Ok(widget)) = (annotation.as_reference(), resolve(doc, annotation).as_dict()) else {
+            let (Ok(id), Ok(note)) = (annotation.as_reference(), resolve(doc, annotation).as_dict()) else {
                 continue;
             };
-            if !is_name(doc, widget, b"Subtype", b"Widget") || is_signed(doc, widget) {
+            if !copier.stays(scope, note) {
+                continue;
+            }
+            copier.notes.insert((scope, id));
+            if !is_name(doc, note, b"Subtype", b"Widget") || is_signed(doc, note) {
                 continue;
             }
             // Mark the field and everything above it. Stop where another field already did.
@@ -25,10 +29,6 @@ pub fn choose(copier: &mut Copier) {
             }
         }
     }
-}
-
-fn parent(doc: &lopdf::Document, field: ObjectId) -> Option<ObjectId> {
-    doc.get_dictionary(field).ok()?.get(b"Parent").ok()?.as_reference().ok()
 }
 
 /// The top-level fields of one repeat of a file that are still in use.

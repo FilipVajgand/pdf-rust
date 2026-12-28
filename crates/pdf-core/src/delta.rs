@@ -6,6 +6,7 @@
 mod items;
 mod marks;
 mod names;
+mod notes;
 mod stream;
 mod text;
 mod write;
@@ -43,6 +44,8 @@ pub struct Delta {
     pub page: ObjectId,
     /// The others are new. Their numbers aren't used in the file.
     pub objects: BTreeMap<ObjectId, Object>,
+    /// Its notes that changed, by the numbers they have in the file.
+    pub(crate) notes: BTreeMap<ObjectId, Object>,
     /// Those of pictures are the same on every page. This says which picture and which part of it.
     pub(crate) shared: BTreeMap<ObjectId, (u64, u8)>,
 }
@@ -79,10 +82,10 @@ fn work_out(page: &Page) -> Result<Option<Arc<Delta>>, EditError> {
         new: NewObjects::after(page.source.doc.max_id),
         installed: vec![],
         streams: BTreeMap::new(),
+        texts: vec![],
         removed: HashSet::new(),
         painted: BTreeMap::new(),
-        notes: BTreeMap::new(),
-
+        moved: BTreeMap::new(),
         shared: BTreeMap::new(),
     };
     for edit in page.edits() {
@@ -108,12 +111,14 @@ struct Changes<'a> {
     /// The Mac's fonts that are used here, and the objects they'll be.
     installed: Vec<(FaceId, ObjectId, Embedded)>,
     streams: BTreeMap<usize, Changed>,
+    /// The boxes whose text or place changed.
+    texts: Vec<&'a TextBox>,
+    /// The letters that were there and aren't any more. They may be in another place now.
     removed: HashSet<usize>,
     /// Lines and areas that changed, by the stream and instruction that paints them.
     painted: BTreeMap<(usize, usize), Painted>,
-    /// The areas of links that changed. `None` for those that are gone.
-    notes: BTreeMap<usize, Vec<Option<[Point; 4]>>>,
-
+    /// The areas of links and so on, by their place in [`PageText::notes`]. `None` for those that are gone.
+    moved: BTreeMap<usize, Vec<Option<[Point; 4]>>>,
     shared: BTreeMap<ObjectId, (u64, u8)>,
 }
 
@@ -153,12 +158,13 @@ impl Changes<'_> {
                     let mut page = doc.get_dictionary(self.page).ok()?.clone();
                     page.set("Contents", self.new.add(Stream::new(Dictionary::new(), content)));
                     page.set("Resources", changed.names.dict);
-                    if !get_array(doc, &page, b"Annots").is_empty() {
-                        page.set("Annots", self.annotations(&page, &flat));
+                    let notes = self.notes(&page, &flat);
+                    if page.has(b"Annots") {
+                        page.set("Annots", notes.list);
                     }
                     let mut objects = self.new.objects;
                     objects.insert(self.page, page.into());
-                    return Some(Delta { page: self.page, objects, shared: self.shared });
+                    return Some(Delta { page: self.page, objects, notes: notes.changed, shared: self.shared });
                 }
                 StreamKind::Form { parent, op, id } => {
                     let form = self.form(index, id, changed.names, content, None)?;

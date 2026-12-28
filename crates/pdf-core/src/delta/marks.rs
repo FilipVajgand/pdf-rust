@@ -9,12 +9,10 @@ use crate::{
     blocks::is_blank,
     letters::{Stream, around},
     marks::Moved,
-    objects::{get_array, resolve},
 };
 use hayro::vello_cpu::kurbo::{Point, Rect};
-use lopdf::{Dictionary, Object};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeSet, HashSet},
     ops::Range,
 };
 
@@ -39,7 +37,7 @@ impl Changes<'_> {
             }
             if let MarkKind::Note(note) = mark.kind {
                 let old = || t.notes[note].areas.iter().copied().map(Some).collect();
-                let areas = self.notes.entry(note).or_insert_with(old);
+                let areas = self.moved.entry(note).or_insert_with(old);
                 moved.gone.iter().for_each(|&part| areas[mark.parts[part].shapes[0]] = None);
                 areas.extend(moved.drawn.iter().flat_map(|drawn| &drawn.areas).copied().map(Some));
                 continue;
@@ -73,8 +71,7 @@ impl Changes<'_> {
     fn hides_others(&self, from: &Origin, area: Rect) -> bool {
         let own: HashSet<usize> = from.letters.iter().copied().collect();
         let is_hidden = |(id, letter): (usize, &Letter)| {
-            let middle = letter.matrix * Point::new(letter.advance / 2.0, 0.25);
-            letter.visible && !is_blank(letter) && !own.contains(&id) && area.contains(middle)
+            letter.visible && !is_blank(letter) && !own.contains(&id) && area.contains(letter.middle())
         };
         self.t.letters.iter().enumerate().any(is_hidden)
     }
@@ -109,51 +106,10 @@ impl Changes<'_> {
             changed.instead.extend(painted.gone.into_iter().filter(|op| *op < painter).map(|op| (op, vec![])));
             changed.instead.insert(painter, out);
         }
-        if !self.notes.is_empty() {
+        if !self.moved.is_empty() {
             self.changed(0);
         }
     }
-
-    /// The page's notes without those that are part of the page now, and with links in their new places.
-    pub fn annotations(&self, page: &Dictionary, flat: &BTreeMap<usize, Vec<u8>>) -> Vec<Object> {
-        let doc = &self.source.doc;
-        let (mut all, mut count) = (vec![], 0..);
-        for note in get_array(doc, page, b"Annots") {
-            let Ok(dict) = resolve(doc, note).as_dict() else {
-                all.push(note.clone());
-                continue;
-            };
-            let index = count.next().unwrap_or_default();
-            if flat.contains_key(&index) {
-                continue;
-            }
-            match self.notes.iter().find(|(id, _)| self.t.notes[**id].index == index) {
-                None => all.push(note.clone()),
-                Some((_, areas)) => {
-                    let places = areas.iter().flatten().enumerate();
-                    all.extend(places.map(|(i, area)| in_place(dict, area, i == 0).into()));
-                }
-            }
-        }
-        all
-    }
-}
-
-/// A copy of a note that covers another area.
-fn in_place(note: &Dictionary, area: &[Point; 4], is_first: bool) -> Dictionary {
-    let mut new = note.clone();
-    let r = around(area);
-    new.set("Rect", [r.x0, r.y0, r.x1, r.y1].map(number).to_vec());
-    let is_corner = |p: &Point| (p.x == r.x0 || p.x == r.x1) && (p.y == r.y0 || p.y == r.y1);
-    if note.has(b"QuadPoints") || !area.iter().all(is_corner) {
-        new.set("QuadPoints", area.iter().flat_map(|p| [number(p.x), number(p.y)]).collect::<Vec<_>>());
-    }
-    if !is_first {
-        // These may only be on one note.
-        new.remove(b"NM");
-        new.remove(b"Popup");
-    }
-    new
 }
 
 /// Writes lines or areas that are painted like another one.
