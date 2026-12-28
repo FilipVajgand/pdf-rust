@@ -284,6 +284,16 @@ fn a_click_on_the_title_does_not_take_the_keyboard() {
     assert_eq!(s.project(|p, _| p.document().pages.len()), 1);
 }
 
+/// Test windows can't be moved and say so.
+#[test]
+#[should_panic(expected = "not implemented")]
+fn the_title_still_moves_the_window() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
+    let title = point(px(500.), px(4.));
+    s.press(title, NONE, 1);
+    s.move_to(title + point(px(9.), px(5.)), Some(MouseButton::Left));
+}
+
 /// A second window would show the file without your changes.
 #[test]
 fn opening_a_file_again_shows_its_window() {
