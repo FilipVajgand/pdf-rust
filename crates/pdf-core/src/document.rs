@@ -89,6 +89,8 @@ impl Page {
 #[derive(Clone, Default)]
 pub struct Document {
     pub pages: Vec<Arc<Page>>,
+    /// Some pages were left out on purpose, so files that are attached to the whole don't come along.
+    pub(crate) is_excerpt: bool,
 }
 
 impl Document {
@@ -157,7 +159,8 @@ impl Document {
 
     /// A document with just these pages.
     pub fn only(&self, ids: &[PageId]) -> Self {
-        Self { pages: self.pages.iter().filter(|p| ids.contains(&p.id)).cloned().collect() }
+        let pages: Vec<_> = self.pages.iter().filter(|p| ids.contains(&p.id)).cloned().collect();
+        Self { is_excerpt: self.is_excerpt || pages.len() < self.pages.len(), pages }
     }
 }
 

@@ -317,10 +317,14 @@ fn attachments_survive_a_merge() {
             dictionary! { "Type" => "Filespec", "F" => text("invoice.xml"), "EF" => dictionary! { "F" => data } },
         );
         let files = dictionary! { "Names" => vec![text("invoice.xml"), file.into()] };
-        doc.catalog_mut().unwrap().set("Names", dictionary! { "EmbeddedFiles" => files });
+        let script = dictionary! { "S" => "JavaScript", "JS" => text("function total() {}") };
+        let scripts = dictionary! { "Names" => vec![text("total"), script.into()] };
+        let names = dictionary! { "EmbeddedFiles" => files, "JavaScript" => scripts };
+        doc.catalog_mut().unwrap().set("Names", names);
         bytes(doc)
     };
-    let out = saved(&join(&[&with_file("<one/>"), &with_file("<two/>")]));
+    let d = join(&[&with_file("<one/>"), &with_file("<two/>")]);
+    let out = saved(&d);
     let names = dict(&out, out.catalog().unwrap().get(b"Names").unwrap());
     let list = dict(&out, names.get(b"EmbeddedFiles").unwrap()).get(b"Names").unwrap().as_array().unwrap();
     let mut found: Vec<_> = list
@@ -334,6 +338,17 @@ fn attachments_survive_a_merge() {
     assert!(found[0].0 < found[1].0, "names must be sorted and different");
     found.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!([&found[0].1, &found[1].1], ["<one/>", "<two/>"]);
+
+    // All pages are the whole document.
+    let all: Vec<_> = d.pages.iter().map(|page| page.id).collect();
+    let out = saved(&d.only(&all));
+    assert!(dict(&out, out.catalog().unwrap().get(b"Names").unwrap()).has(b"EmbeddedFiles"));
+    // Whoever gets a single page doesn't get them. Nothing in the window says that they're there.
+    let out = saved(&d.only(&[d.pages[0].id]));
+    let names = dict(&out, out.catalog().unwrap().get(b"Names").unwrap());
+    assert!(!names.has(b"EmbeddedFiles") && names.has(b"JavaScript"));
+    let is_file = |object: &Object| object.as_dict().is_ok_and(|d| d.has(b"EF") || d.has_type(b"Filespec"));
+    assert!(!out.objects.values().any(is_file));
 }
 
 #[test]

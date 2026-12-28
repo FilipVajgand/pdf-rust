@@ -13,10 +13,11 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - The app stays open without a window, like other Mac apps. It doesn't make itself the default app for PDFs.
 - Quitting from the Dock and logging out ask about unsaved changes too.
 - "This file is locked" and "this file is signed" are said once per file while the app runs. Several such files in one drop are one question.
-- Attached files and document scripts are carried over. An e-invoice without its data file would be worthless.
+- Attached files and document scripts are carried over. An e-invoice without its data file would be worthless. Only "Save Selected Pages As…" leaves attached files out: nothing in the window shows them, so you'd give them away without knowing.
 - A digital signature's picture stays as a plain stamp, and the signature itself goes. Saving breaks it in any case, and a broken one shows up as an error in Acrobat. *If wrong: the field can't be signed again.*
 - A page taken out of a file brings only the pictures and fonts it uses. One real file saved every single page with 1.9 MB before. *If wrong: a page could lose something that other programs find in an unusual way. 426 single pages of 90 real files look the same as before.*
 - Files are saved as PDF 1.7, or 2.0 if one of them was.
+- Saving over a file keeps its tags, comments and creation date, which the Finder stores outside of it.
 
 ## Text that's already there
 
@@ -93,7 +94,6 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 
 - Files are locked with AES-256, and one password opens the file and allows everything. *If wrong: you can't hand out a file that opens but asks others not to change it.*
 - Passwords longer than 127 bytes, or with characters the format forbids, are refused. No program could open such a file again.
-- Saving over a file keeps its tags, comments and creation date, which the Finder stores outside of it.
 - A new password is typed twice, because a typo would lock you out.
 - If a file had a password, the app asks about it for every new file, and again when pages from another locked file came in.
 - The password of an open file stays in memory while the app runs, and is never written to disk.
@@ -119,9 +119,8 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Page labels (i, ii, 1, 2), the opening view and XMP metadata aren't kept when saving.
 - Fonts with adjustable weight only offer their normal one.
 - Only PNG and JPEG pictures can be added.
-- Text in scripts whose letters join up, change places or run from right to left, such as Arabic, Hebrew, Thai and those of India, can't be changed or typed. Emoji can't be typed either, because PDF fonts have no colored pictures. The app says so.
+- Text in scripts whose letters join up, change places or run from right to left, such as Arabic, Hebrew, Thai and those of India, can't be changed or typed. Emoji can't be typed either, because PDF fonts have no coloured pictures. The app says so.
 - A highlight doesn't follow when the text below it changes, until the file is saved and opened again. Highlights from other programs that cover several lines never follow.
-
 - Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with those scripts. Other programs still draw them.
 - Nothing says that a file was damaged. Parts that nothing could recover are missing.
 - The coloured frames LaTeX puts around links aren't drawn. A link goes, together with its frame, when its target page isn't in the document any more.

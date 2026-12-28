@@ -74,7 +74,8 @@ impl Page {
             return Ok(None);
         }
         let make = || {
-            let bytes = to_bytes(&Document { pages: vec![Arc::new(self.clone())] }).map_err(|_| DrawError::Failed)?;
+            let bytes = to_bytes(&Document { pages: vec![Arc::new(self.clone())], is_excerpt: true })
+                .map_err(|_| DrawError::Failed)?;
             let file = Pdf::new(Arc::new(bytes)).map_err(|_| DrawError::Failed)?;
             Some(file).filter(|f| f.pages().len() == 1).map(Arc::new).ok_or(DrawError::Failed)
         };

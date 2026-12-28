@@ -180,7 +180,7 @@ fn build(document: &Document) -> Result<lopdf::Document, SaveError> {
         ("Outlines", outline::write(&mut copier)),
         ("AcroForm", forms::write(&mut copier)),
         ("OCProperties", layers::write(&mut copier)),
-        ("Names", named_items(&mut copier)),
+        ("Names", named_items(&mut copier, !document.is_excerpt)),
     ];
     for (key, value) in parts {
         if let Some(value) = value {
@@ -204,10 +204,13 @@ pub fn save(document: &Document, path: &Path) -> Result<(), SaveError> {
     write_file(path, &to_bytes(document)?)
 }
 
-/// Attached files and document scripts, from every file.
-fn named_items(copier: &mut Copier) -> Option<Object> {
+/// Document scripts and, unless they should stay out, attached files, from every file.
+fn named_items(copier: &mut Copier, with_files: bool) -> Option<Object> {
     let mut all = Dictionary::new();
     for kind in [&b"EmbeddedFiles"[..], b"JavaScript"] {
+        if kind == b"EmbeddedFiles" && !with_files {
+            continue;
+        }
         let mut merged = BTreeMap::new();
         for source in 0..copier.sources.len() {
             let doc = copier.sources[source].doc;
