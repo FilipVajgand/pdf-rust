@@ -110,12 +110,12 @@ fn accent_input() {
     s.settle();
     assert_eq!(s.lines(0), ["Cafê 14"]);
     // The Mac counts characters differently than people do.
-    s.type_text("😀");
+    s.type_text("𝄞");
     let (text, selected) = s.editor(|e, window, cx| {
         let selected = e.selected_text_range(true, window, cx).unwrap().range;
         (e.text_for_range(4..6, &mut None, window, cx), selected)
     });
-    assert_eq!((text.as_deref(), selected), (Some("😀"), 6..6));
+    assert_eq!((text.as_deref(), selected), (Some("𝄞"), 6..6));
     s.keys("cmd-z cmd-z");
     assert_eq!(s.lines(0), ["Cafe 14"]);
 }

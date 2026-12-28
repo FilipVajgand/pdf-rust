@@ -2,7 +2,7 @@
 
 use super::{installed::FontData, pdf::Form};
 use harfrust::{Feature, FontRef, ShapeOptions, ShaperData, Tag, UnicodeBuffer};
-use hayro::vello_cpu::kurbo::BezPath;
+use hayro::vello_cpu::kurbo::{BezPath, Shape as _};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock, PoisonError},
@@ -52,6 +52,12 @@ impl OutlineBuilder for Outline {
     }
 }
 
+fn outline(face: &Face<'_>, id: GlyphId) -> Option<BezPath> {
+    let mut outline = Outline::default();
+    face.outline_glyph(id, &mut outline)?;
+    Some(outline.0)
+}
+
 /// Whether the makers of a font allow it inside documents, cut down to the letters in use.
 pub fn may_embed(data: &[u8], index: u32) -> bool {
     let Ok(face) = Face::parse(data, index) else { return false };
@@ -65,9 +71,10 @@ pub fn may_embed(data: &[u8], index: u32) -> bool {
 pub(crate) fn shapes(face: &Face<'_>, text: &str) -> Option<Vec<Shape>> {
     let shape = |c: char| {
         let id = face.glyph_index(c).filter(|id| id.0 != 0)?;
-        // Some fonts have an entry for a character, but nothing to draw.
-        let drawn = c.is_whitespace() || face.glyph_bounding_box(id).is_some();
-        drawn.then(|| Shape { id: id.0, text: c, advance: advance(face, id) })
+        // Some fonts have an entry for a character, but nothing to draw. Those with emoji have colored pictures, which
+        // don't work in PDFs.
+        let has_ink = || outline(face, id).is_some_and(|outline| outline.area() != 0.0);
+        (c.is_whitespace() || has_ink()).then(|| Shape { id: id.0, text: c, advance: advance(face, id) })
     };
     text.chars().filter(|&c| !is_silent(c)).map(shape).collect()
 }
@@ -109,9 +116,8 @@ impl Opened {
     /// What a letter looks like.
     pub fn form(&self, text: &str) -> Option<Form> {
         let id = self.face.glyph_index(text.chars().next()?)?;
-        let mut outline = Outline::default();
-        self.face.outline_glyph(id, &mut outline)?;
-        Some(Form::new(advance(&self.face, id), &outline.0, f64::from(self.face.units_per_em())))
+        let units = f64::from(self.face.units_per_em());
+        Some(Form::new(advance(&self.face, id), &outline(&self.face, id)?, units))
     }
 
     /// How wide a text is, in font sizes.

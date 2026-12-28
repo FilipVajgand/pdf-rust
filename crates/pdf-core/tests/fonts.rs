@@ -328,10 +328,28 @@ fn character_nobody_has_is_refused() {
     assert_eq!(refused.to_string(), "No font on this Mac has “\u{378}”.");
 }
 
+/// Emoji are colored pictures, which PDF fonts can't have. They'd be invisible.
+#[test]
+fn characters_without_an_outline_are_refused() {
+    let f = sample("chrome-letter.pdf");
+    for (typed, refused, kept) in [("😀", "😀", ""), ("a👩‍🚀b", "👩‍🚀", "ab"), ("❤️ ☺", "", "❤️ ☺")]
+    {
+        let mut b = boxed(f.text(), "Signed on 1");
+        let (_, swaps) = f.type_in(&mut b, 0..0, typed, None);
+        assert_eq!(b.text().split("Signed").next(), Some(kept));
+        let missing: Vec<&str> = swaps.iter().filter(|s| s.to.is_none()).map(|s| s.missing.as_str()).collect();
+        assert_eq!(missing.concat(), refused);
+    }
+    // The font of the emoji has real digits.
+    let emoji = installed().by_name("AppleColorEmoji", false, false).unwrap();
+    assert!(!f.can_write(FontUse::Installed(emoji), "😀"));
+    assert!(f.can_write(FontUse::Installed(emoji), "1"));
+}
+
 #[test]
 fn other_scripts_find_a_font() {
     let f = sample("chrome-letter.pdf");
-    for text in ["Ω", "Жук", "→", "€", "☎", "ガ", "한", "œ", "ﬀ", "x\u{302}"] {
+    for text in ["Ω", "Жук", "→", "€", "☎", "ガ", "한", "œ", "ﬀ", "x\u{302}", "𝄞"] {
         let mut b = boxed(f.text(), "Signed on 1");
         let (_, swaps) = f.type_in(&mut b, 0..0, text, None);
         assert!(swaps.iter().all(|s| s.to.is_some()), "{text}: {swaps:?}");
