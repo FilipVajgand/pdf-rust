@@ -110,6 +110,7 @@ impl Source {
                 doc = found;
             }
         }
+        repair::separate(&mut doc);
         let page_ids: Vec<ObjectId> = doc.page_iter().collect();
         if page_ids.is_empty() {
             return Err(OpenError::Unreadable("it has no pages".into()));

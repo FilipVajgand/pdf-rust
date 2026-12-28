@@ -54,6 +54,112 @@ fn notices_restricted_files() {
     assert!(s.restricted);
 }
 
+/// A file whose pages are listed in some other way than one after the other.
+fn listed(names: &[&str], list: impl FnOnce(&mut lopdf::Document, lopdf::ObjectId, &[lopdf::ObjectId])) -> Vec<u8> {
+    let mut b = PdfBuilder::new().font("F1", "Helvetica");
+    for name in names {
+        b = b.page(612.0, 792.0, &text_page(name));
+    }
+    let (mut doc, pages) = b.finish();
+    let tree = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+    list(&mut doc, tree, &pages);
+    bytes(doc)
+}
+
+fn texts(source: &Source) -> Vec<String> {
+    let read = |page| source.page_text(page).letters.iter().map(|l| l.text.as_str()).collect();
+    (0..source.page_ids.len()).map(read).collect()
+}
+
+fn kids(all: &[lopdf::ObjectId]) -> Object {
+    all.iter().map(|&id| id.into()).collect::<Vec<Object>>().into()
+}
+
+/// Some programs repeat a page by listing it again.
+#[test]
+fn a_page_can_be_listed_more_than_once() {
+    let mut ids = vec![];
+    let file = listed(&["First", "Second"], |doc, tree, pages| {
+        ids = pages.to_vec();
+        let note = dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![9.into(), 9.into(), 29.into(), 29.into()],
+            "Contents" => Object::string_literal("Hello"),
+        };
+        let note = doc.add_object(note);
+        doc.get_dictionary_mut(pages[0]).unwrap().set("Annots", vec![note.into()]);
+        let again = [pages[0], pages[1], pages[0], pages[0]];
+        doc.get_dictionary_mut(tree).unwrap().set("Kids", kids(&again));
+    });
+    let source = Source::from_bytes("a.pdf", file, None).unwrap();
+    assert_eq!(texts(&source), ["First", "Second", "First", "First"]);
+    // Links lead to the first one, as they did before.
+    assert_eq!(source.page_ids[..2], ids);
+    // Each of them can be changed without the others.
+    let mut d = Document::default();
+    d.insert(0, &source);
+    let ids: Vec<_> = d.pages.iter().map(|page| page.id).collect();
+    d.rotate(&ids[2..3], 1);
+    d.remove(&ids[..1]);
+    let saved = Source::from_bytes("b.pdf", to_bytes(&d).unwrap(), None).unwrap();
+    assert_eq!(texts(&saved), ["Second", "First", "First"]);
+    let turns = saved.page_ids.iter().map(|&page| saved.doc.get_dictionary(page).unwrap());
+    let turns: Vec<i64> = turns.map(|page| page.get(b"Rotate").map_or(0, |turn| turn.as_i64().unwrap())).collect();
+    assert_eq!(turns, [0, 90, 0]);
+
+    // There can be many more of them than there are objects in the file.
+    let file = listed(&["Ticket"], |doc, tree, pages| {
+        doc.get_dictionary_mut(tree).unwrap().set("Kids", kids(&[pages[0]; 40]));
+    });
+    assert_eq!(texts(&Source::from_bytes("a.pdf", file, None).unwrap()), ["Ticket"; 40]);
+}
+
+#[test]
+fn parts_of_the_list_can_repeat_too() {
+    // A part has a setting for all of its pages.
+    let file = listed(&["First", "Second"], |doc, tree, pages| {
+        let part = dictionary! {
+            "Type" => "Pages", "Parent" => tree, "Count" => 2, "Kids" => kids(pages), "Rotate" => 90,
+        };
+        let part = doc.add_object(part);
+        pages.iter().for_each(|&page| doc.get_dictionary_mut(page).unwrap().set("Parent", part));
+        doc.get_dictionary_mut(tree).unwrap().set("Kids", kids(&[part, part]));
+    });
+    let source = Source::from_bytes("a.pdf", file, None).unwrap();
+    assert_eq!(texts(&source), ["First", "Second", "First", "Second"]);
+    let mut d = Document::default();
+    d.insert(0, &source);
+    for page in &d.pages {
+        let picture = draw(page, 0.5, None).unwrap();
+        assert!(picture.width > picture.height);
+    }
+
+    // A part that contains itself.
+    let file = listed(&["First", "Second"], |doc, tree, pages| {
+        doc.get_dictionary_mut(tree).unwrap().set("Kids", kids(&[pages[0], tree, pages[1]]));
+    });
+    assert_eq!(texts(&Source::from_bytes("a.pdf", file, None).unwrap()), ["First", "Second"]);
+
+    // Each part has the next one twice, which makes a billion billion billion.
+    let start = std::time::Instant::now();
+    for (last, deep, times, least) in [(true, 90, 2, 1000), (false, 90, 2, 0), (true, 9000, 1, 0)] {
+        let file = listed(&["First"], |doc, tree, pages| {
+            let mut below = kids(if last { pages } else { &[] });
+            for _ in 0..deep {
+                let part = doc.add_object(dictionary! { "Type" => "Pages", "Kids" => below, "Count" => 1 });
+                below = kids(&vec![part; times]);
+            }
+            let first = pages[0];
+            let mut all = below.as_array().unwrap().clone();
+            all.insert(0, first.into());
+            all.insert(0, first.into());
+            doc.get_dictionary_mut(tree).unwrap().set("Kids", all);
+        });
+        let source = Source::from_bytes("a.pdf", file, None).unwrap();
+        assert!(source.page_ids.len() > least);
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 /// Puts something into a file, right before some of its text. Everything after that isn't where the file says.
 fn shifted(file: &[u8], before: &str, new: &[u8]) -> Vec<u8> {
     let at = file.windows(before.len()).position(|w| w == before.as_bytes()).unwrap();
