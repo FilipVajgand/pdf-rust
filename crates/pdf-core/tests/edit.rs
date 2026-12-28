@@ -657,6 +657,34 @@ fn broken_page_still_shows_new_text() {
     check(&o, &before, &b).unwrap();
 }
 
+/// Damaged files can end in the middle of something, which would then swallow everything that comes after it.
+#[test]
+fn cut_off_page_still_shows_new_text() {
+    let picture = "BI /W 9 /H 9 /CS /G /BPC 8 ID abc";
+    for end in [
+        "(Cut",
+        "(Cut (off) ",
+        "<4142",
+        "[(Cut) -20",
+        "<</A 1",
+        "/Artifact <</A (1",
+        picture,
+        "% Cut",
+        "/Na",
+        "1 0 0 1 9",
+    ] {
+        let o = page(&format!("BT /F1 12 Tf 50 50 Td (1 December) Tj ET\n{end}"));
+        let d = o.put(&new_box(&o.f, 20.0, 150.0, "New text"));
+        let saved = Source::from_bytes("saved.pdf", to_bytes(&d).unwrap(), None).unwrap();
+        assert!(visible(&saved, "New text") && visible(&saved, "1 December"), "{end}: {}", text_of(&saved, 0));
+        // Changed text can go to the end of the page, too.
+        let before = o.boxed("1 Dec");
+        let mut b = before.clone();
+        change(&o.f, &mut b, "1", "12");
+        check(&o, &before, &b).unwrap_or_else(|e| panic!("{end}: {e}"));
+    }
+}
+
 #[test]
 fn letters_drawn_twice_stay_bold() {
     let o = page(

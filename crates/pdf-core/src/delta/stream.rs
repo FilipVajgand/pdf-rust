@@ -234,11 +234,8 @@ impl Changed {
             out.extend(&stream.bytes[at..]);
             return out;
         }
-        let end = if stream.followed < stream.ops.len() {
-            ops.last().map_or(0, |op: &Op| op.range.end)
-        } else {
-            stream.bytes.len()
-        };
+        // An unfinished one would swallow whatever comes after it.
+        let end = ops.last().map_or(0, |op: &Op| op.range.end);
         out.extend(&stream.bytes[at.min(end)..end]);
         out.push(b'\n');
         if in_text {
