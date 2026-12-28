@@ -55,7 +55,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Typed letters aren't joined into ligatures, so the caret has a place between any two. Pairs such as AV do move closer.
 - A font switch is said once per pair of fonts, "this text can't be changed" once per page, and a letter that no font has every time.
 - The font bar has 24 colours and those of the page. There's no colour picker.
-- A typed size counts however you go on, with Enter, Tab or a click somewhere else. Escape brings the old one back.
+- A click on the size selects it, so you can type another one right away. It counts however you go on, with Enter, Tab or a click somewhere else. Escape brings the old one back.
 
 ## Underlines, markers and links
 
@@ -143,4 +143,4 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with those scripts. Other programs still draw them.
 - Nothing says that a file was damaged. Parts that nothing could recover are missing.
 - The coloured frames LaTeX puts around links aren't drawn. A link goes, together with its frame, when its target page isn't in the document any more.
-- On two of 72 real pages, a typed letter takes longer than 1/30 s to show.
+- On two of 72 real pages, a typed letter takes longer than 1/30 s to show. The slowest is a dictionary page with 102,034 letters, at about 0.4 s.

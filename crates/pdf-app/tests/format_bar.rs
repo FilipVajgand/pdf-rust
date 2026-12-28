@@ -82,6 +82,36 @@ fn bar_takes_any_sensible_size() {
     }
 }
 
+/// Click the size and type another one, without selecting the old one first.
+#[test]
+fn a_click_selects_the_whole_size() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Boarding at 14"))]);
+    s.click_after("Boarding");
+    let field = bar("size");
+    let end = field + point(px(10.), px(0.));
+    let size = |s: &mut Screen| s.editor(|e, _, _| e.shown().size).unwrap();
+    // A double click on a word would only take what's behind the point.
+    for (clicks, typed) in [(1, "12.5"), (1, "14.5"), (2, "16.5"), (3, "18.5")] {
+        s.click_with(field, NONE, clicks);
+        s.type_text(typed);
+        s.keys("enter");
+        assert_eq!(size(&mut s).to_string(), typed, "{clicks} clicks");
+    }
+    // Another click goes between the digits.
+    s.click(field);
+    s.wait(1.);
+    s.click(end);
+    s.keys("backspace");
+    s.type_text("7");
+    s.keys("enter");
+    assert_eq!(size(&mut s), 18.7);
+    // Digits that you choose with the mouse are the ones you mean.
+    s.drag(end, field + point(px(3.), px(0.)));
+    s.type_text(".2");
+    s.keys("enter");
+    assert_eq!(size(&mut s), 18.2);
+}
+
 /// Types a size for the first of two texts. `leave` is what happens next. Returns their sizes then.
 fn sizes_after(leave: impl FnOnce(&mut Screen)) -> (Screen, Vec<f64>) {
     let mut s = Screen::new(&[page(&[at(50., 200., "Boarding at 14"), at(50., 100., "Seat 7A")].concat())]);

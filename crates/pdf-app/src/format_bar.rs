@@ -52,6 +52,8 @@ pub struct FormatBar {
     size: Entity<InputState>,
     /// What the app wrote into that field. If there's something else, you typed it.
     written: SharedString,
+    /// The mouse was pressed on that field, and the keyboard was somewhere else until then.
+    is_entering: bool,
     /// What the controls show right now.
     shown: Option<Shown>,
     /// The families of the page that are in the list.
@@ -84,6 +86,7 @@ impl FormatBar {
             fonts,
             size,
             written: SharedString::default(),
+            is_entering: false,
             shown: None,
             families: None,
             are_colors_open: false,
@@ -123,6 +126,14 @@ impl FormatBar {
     fn use_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.use_typed(cx);
         self.return_focus(window, cx);
+    }
+
+    /// A click selects the whole size, so you can type another one. The next click goes between the digits.
+    fn click_size(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_new = self.is_entering && self.size.read(cx).selected_range().is_empty();
+        if is_new || event.click_count > 1 {
+            self.size.update(cx, |size, cx| size.select_all(window, cx));
+        }
     }
 
     /// Goes back to the text and leaves its size as it is.
@@ -232,6 +243,10 @@ impl Render for FormatBar {
             .key_context(SIZE)
             .on_action(cx.listener(|bar, _: &UseSize, window, cx| bar.use_size(window, cx)))
             .on_action(cx.listener(Self::leave_size))
+            .capture_any_mouse_down(cx.listener(|bar, _, window, cx| {
+                bar.is_entering = !bar.size.focus_handle(cx).is_focused(window);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::click_size))
             // Before a click does anything, because it could change what the size is for.
             .on_mouse_down_out(cx.listener(|bar, _, _, cx| bar.use_typed(cx)))
             .child(Input::new(&self.size).small().text_align(TextAlign::Center));
