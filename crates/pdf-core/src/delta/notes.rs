@@ -5,7 +5,7 @@ use crate::{
     Letter, StreamKind,
     blocks::is_blank,
     letters::{Above, Paint, around},
-    objects::{get, get_array, is_name, resolve},
+    objects::{get, get_area, get_array, is_name, resolve, text_bytes},
 };
 use hayro::vello_cpu::kurbo::{Point, Rect};
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat, decode_text_string};
@@ -129,7 +129,7 @@ impl Changes<'_> {
             let has_comment = note.has(b"Contents") || note.has(b"RC");
             let areas = || match self.t.notes.iter().find(|n| n.index == index) {
                 Some(known) => known.areas.iter().map(|area| around(area)).collect(),
-                None => Vec::from_iter(area(&self.source.doc, note)),
+                None => Vec::from_iter(get_area(&self.source.doc, note, b"Rect")),
             };
             let is_above = has_comment && areas().iter().any(|area| changed.iter().any(|&at| area.contains(at)));
             is_above.then_some(index)
@@ -192,20 +192,10 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-fn area(doc: &Document, note: &Dictionary) -> Option<Rect> {
-    let numbers = get_array(doc, note, b"Rect").iter().map(|n| Some(resolve(doc, n).as_float().ok()? as f64));
-    let &[x0, y0, x1, y1] = &numbers.collect::<Option<Vec<f64>>>()?[..] else { return None };
-    Some(Rect::from_points((x0, y0), (x1, y1)))
-}
-
 /// Whether a note's comment has any of these words.
 fn mentions(doc: &Document, note: &Dictionary, old: &HashSet<String>) -> bool {
     let says = |key: &[u8]| {
-        let raw = match get(doc, note, key)? {
-            Object::String(raw, _) => raw.clone(),
-            Object::Stream(s) => s.decompressed_content().unwrap_or_else(|_| s.content.clone()),
-            _ => return None,
-        };
+        let raw = text_bytes(get(doc, note, key)?)?;
         // Some programs don't say how they've stored it, and it isn't what it should be then.
         let plain = String::from_utf8_lossy(&raw).into_owned();
         Some(decode_text_string(&Object::String(raw, StringFormat::Literal)).unwrap_or_default() + "\n" + &plain)

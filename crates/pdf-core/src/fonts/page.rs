@@ -178,18 +178,7 @@ impl PageFonts {
                     forms,
                 }
             }
-            FontUse::Installed(id) => {
-                let (about, font) = (installed().face(id), installed().open(id));
-                let letters = ('a'..='z').chain('A'..='Z').chain('0'..='9').map(String::from);
-                Wanted {
-                    name: about.postscript.clone(),
-                    bold: about.is_bold(),
-                    italic: about.italic,
-                    serif: font.is_some_and(|f| f.has_serifs()),
-                    mono: about.mono,
-                    forms: letters.filter_map(|t| Some((t.clone(), font?.form(&t)?))).collect(),
-                }
-            }
+            FontUse::Installed(face) => Wanted::installed(face),
         }
     }
 

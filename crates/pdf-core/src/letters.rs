@@ -13,7 +13,7 @@ use crate::{
 use hayro::vello_cpu::kurbo::{Affine, Point, Rect, Vec2};
 use lopdf::ObjectId;
 use std::{ops::Range, sync::Arc};
-pub(crate) use walk::codes;
+pub(crate) use walk::{codes, is_simple};
 
 /// The text of one page, and the lines and boxes around it.
 #[derive(Default)]

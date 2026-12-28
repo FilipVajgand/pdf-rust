@@ -9,7 +9,7 @@ mod names;
 mod notes;
 mod stream;
 mod text;
-mod write;
+pub mod write;
 
 use crate::{
     FaceId, Item, Page, PageFonts, PageText, Source, StreamKind, TextBox,

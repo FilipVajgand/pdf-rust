@@ -53,6 +53,8 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 ## Comments and form fields
 
 - What you add is always visible. A field or comment that would hide it becomes part of the page, with those below it. Empty fields, markers, links and comment icons stay what they are. *If wrong: such a field can't be filled in any more in another program.*
+- Some programs only store what was filled in, and leave drawing it to others. The app draws such text and choice fields when it opens the file, and saves them like that, so they look the same everywhere. *If wrong: letters could be a little larger or smaller than in the program that filled them in.*
+- Text that's too long for its field gets smaller, because fields can't be scrolled here.
 - When you change text that a comment is about, and the comment has one of the words that went, its text goes too. *If wrong: the comment has to be written again.*
 
 ## New text
@@ -118,6 +120,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Only PNG and JPEG pictures can be added.
 - A highlight doesn't follow when the text below it changes, until the file is saved and opened again. Highlights from other programs that cover several lines never follow.
 
+- Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with Arabic, Hebrew or Indian letters. Other programs still draw them.
 - Nothing says that a file was damaged. Parts that nothing could recover are missing.
 - The coloured frames LaTeX puts around links aren't drawn. A link goes, together with its frame, when its target page isn't in the document any more.
 - On two of 72 real pages, a typed letter takes longer than 1/30 s to show.

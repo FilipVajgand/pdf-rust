@@ -632,7 +632,7 @@ fn cleaned(text: &str, symbols: bool) -> String {
 
 /// Letters that simply stand next to each other from left to right. In other scripts they join up,
 /// change places or run the other way.
-fn is_simple(c: char) -> bool {
+pub fn is_simple(c: char) -> bool {
     !matches!(c as u32,
         0x0590..=0x109F | 0x1780..=0x18AF | 0x1900..=0x1CFF | 0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
         | 0xA800..=0xABFF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x11FFF | 0x1E800..=0x1EFFF)

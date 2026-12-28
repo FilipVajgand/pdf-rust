@@ -1,5 +1,6 @@
 //! Opening PDF files.
 
+mod looks;
 mod repair;
 
 use crate::{PageBox, PageText, Picture};
@@ -113,7 +114,7 @@ impl Source {
         if page_ids.is_empty() {
             return Err(OpenError::Unreadable("it has no pages".into()));
         }
-        if shorten_patterns(&mut doc) || is_changed {
+        if shorten_patterns(&mut doc) | looks::complete(&mut doc) || is_changed {
             bytes = Arc::new(rewrite(&mut doc)?);
         }
         let mut pdf = Pdf::new(bytes.clone()).ok().filter(|p| p.pages().len() == page_ids.len());

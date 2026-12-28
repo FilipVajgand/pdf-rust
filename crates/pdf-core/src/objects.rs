@@ -1,5 +1,6 @@
 //! Small helpers for reading PDF objects.
 
+use hayro::vello_cpu::kurbo::Rect;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::BTreeMap;
 
@@ -47,6 +48,22 @@ pub fn get_dict<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Opti
 /// The items of an array, or nothing if it's missing.
 pub fn get_array<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> &'a [Object] {
     get(doc, dict, key).and_then(|o| o.as_array().ok()).map_or(&[], Vec::as_slice)
+}
+
+/// An area given by two of its corners.
+pub fn get_area(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<Rect> {
+    let numbers = get_array(doc, dict, key).iter().map(|n| Some(resolve(doc, n).as_float().ok()? as f64));
+    let &[x0, y0, x1, y1] = &numbers.collect::<Option<Vec<f64>>>()?[..] else { return None };
+    Some(Rect::from_points((x0, y0), (x1, y1)))
+}
+
+/// The bytes of a text. Long ones can be streams.
+pub fn text_bytes(object: &Object) -> Option<Vec<u8>> {
+    match object {
+        Object::String(bytes, _) => Some(bytes.clone()),
+        Object::Stream(stream) => Some(stream.get_plain_content().unwrap_or_else(|_| stream.content.clone())),
+        _ => None,
+    }
 }
 
 pub fn is_name(doc: &Document, dict: &Dictionary, key: &[u8], name: &[u8]) -> bool {

@@ -57,6 +57,15 @@ pub(super) fn ranked(like: &Wanted) -> Vec<FaceId> {
     same.into_iter().chain(faces.into_iter().map(|f| f.1)).collect()
 }
 
+/// The installed font that comes closest to this one and has all of these characters. That's itself, if it has them.
+pub fn closest(id: FaceId, needed: &[&str]) -> Option<FaceId> {
+    if installed().open(id).is_some_and(|font| needed.iter().all(|text| font.shapes(text).is_some())) {
+        return Some(id);
+    }
+    let like = Wanted::installed(id);
+    choose(installed().face(id).ranked.get_or_init(|| ranked(&like)), &like, needed)
+}
+
 /// The first of these fonts that has all the characters, or else any other installed font.
 pub(super) fn choose(ranked: &[FaceId], like: &Wanted, needed: &[&str]) -> Option<FaceId> {
     let fonts = installed();
@@ -84,6 +93,19 @@ fn anyone(like: &Wanted, needed: &[&str]) -> Option<FaceId> {
 }
 
 impl Wanted {
+    pub fn installed(id: FaceId) -> Self {
+        let (about, font) = (installed().face(id), installed().open(id));
+        let letters = ('a'..='z').chain('A'..='Z').chain('0'..='9').map(String::from);
+        Self {
+            name: about.postscript.clone(),
+            bold: about.is_bold(),
+            italic: about.italic,
+            serif: font.is_some_and(|f| f.has_serifs()),
+            mono: about.mono,
+            forms: letters.filter_map(|t| Some((t.clone(), font?.form(&t)?))).collect(),
+        }
+    }
+
     /// How different its letters look on average. `None` if the font can't be used.
     fn distance(&self, id: FaceId) -> Option<f64> {
         /// More letters would hardly change the result.
