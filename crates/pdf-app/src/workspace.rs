@@ -315,6 +315,8 @@ impl Render for Workspace {
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus)
+            // It doesn't take the keyboard. A click on the title doesn't mean that you want to stop typing.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .size_full()
             .flex()
             .flex_col()

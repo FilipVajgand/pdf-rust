@@ -2,6 +2,7 @@
 
 use crate::{
     TextEditor,
+    actions::{LeaveSize, SIZE, UseSize},
     editor::{Shown, larger, smaller},
     look::{BAR, Look},
     shapes::to_hsla,
@@ -49,6 +50,8 @@ pub struct FormatBar {
     editor: Option<Entity<TextEditor>>,
     fonts: Entity<SelectState<Fonts>>,
     size: Entity<InputState>,
+    /// What the app wrote into that field. If there's something else, you typed it.
+    written: SharedString,
     /// What the controls show right now.
     shown: Option<Shown>,
     /// The families of the page that are in the list.
@@ -70,18 +73,22 @@ impl FormatBar {
         // Also when the list is closed without a choice, the keyboard goes back to the text.
         cx.subscribe_in(&fonts, window, |bar, _, _: &DismissEvent, window, cx| bar.return_focus(window, cx)).detach();
         cx.subscribe_in(&size, window, |bar, size, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let typed = size.read(cx).value().trim().replace(',', ".").parse::<f64>().ok();
-                if let Some(points) = typed.filter(|points| points.is_finite() && *points > 0.) {
-                    bar.change(cx, |e, cx| e.resize(|_| points, cx));
-                }
-                bar.return_focus(window, cx);
-            }
-            InputEvent::Blur => bar.shown = None,
+            InputEvent::PressEnter { .. } => bar.use_size(window, cx),
+            // When another window is in front, this one still has the keyboard once you come back.
+            InputEvent::Blur if !size.focus_handle(cx).is_focused(window) => bar.use_typed(cx),
             _ => {}
         })
         .detach();
-        Self { editor: None, fonts, size, shown: None, families: None, are_colors_open: false, _watching: None }
+        Self {
+            editor: None,
+            fonts,
+            size,
+            written: SharedString::default(),
+            shown: None,
+            families: None,
+            are_colors_open: false,
+            _watching: None,
+        }
     }
 
     pub fn follow(&mut self, editor: Option<&Entity<TextEditor>>, cx: &mut Context<Self>) {
@@ -95,6 +102,33 @@ impl FormatBar {
         if let Some(editor) = &self.editor {
             editor.update(cx, f);
         }
+    }
+
+    /// Applies the size that you typed, if there's one.
+    pub fn use_typed(&mut self, cx: &mut Context<Self>) {
+        let typed = self.size.read(cx).value();
+        if typed != self.written {
+            self.written = typed.clone();
+            let points = typed.trim().replace(',', ".").parse::<f64>().ok();
+            if let Some(points) = points.filter(|points| points.is_finite() && *points > 0.) {
+                self.change(cx, |e, cx| e.resize(|_| points, cx));
+            }
+        }
+        // Whatever it is now goes into the field, once you've left it.
+        self.shown = None;
+        cx.notify();
+    }
+
+    /// Applies it and goes back to the text.
+    fn use_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_typed(cx);
+        self.return_focus(window, cx);
+    }
+
+    /// Goes back to the text and leaves its size as it is.
+    fn leave_size(&mut self, _: &LeaveSize, window: &mut Window, cx: &mut Context<Self>) {
+        self.written = self.size.read(cx).value();
+        self.return_focus(window, cx);
     }
 
     fn return_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,8 +157,8 @@ impl FormatBar {
                 None => list.set_selected_index(None, window, cx),
             });
             if !self.size.read(cx).focus_handle(cx).is_focused(window) {
-                let size = now.size.map_or(String::new(), |size| size.to_string());
-                self.size.update(cx, |field, cx| field.set_value(size, window, cx));
+                self.written = now.size.map_or(String::new(), |size| size.to_string()).into();
+                self.size.update(cx, |field, cx| field.set_value(self.written.clone(), window, cx));
             }
             self.shown = Some(now.clone());
         }
@@ -193,6 +227,14 @@ impl Render for FormatBar {
             // Several colours.
             None => color,
         };
+        let size = div()
+            .w(px(44.))
+            .key_context(SIZE)
+            .on_action(cx.listener(|bar, _: &UseSize, window, cx| bar.use_size(window, cx)))
+            .on_action(cx.listener(Self::leave_size))
+            // Before a click does anything, because it could change what the size is for.
+            .on_mouse_down_out(cx.listener(|bar, _, _, cx| bar.use_typed(cx)))
+            .child(Input::new(&self.size).small().text_align(TextAlign::Center));
         let this = cx.entity();
         let colors = Popover::new("colors")
             .trigger(Button::new("color").ghost().small().w(px(28.)).child(color).tooltip("Color"))
@@ -215,7 +257,7 @@ impl Render for FormatBar {
                 group()
                     .items_center()
                     .child(self.button("smaller", IconName::Minus, "Smaller", cx, |e, cx| e.resize(smaller, cx)))
-                    .child(div().w(px(44.)).child(Input::new(&self.size).small().text_align(TextAlign::Center)))
+                    .child(size)
                     .child(self.button("larger", IconName::Plus, "Larger", cx, |e, cx| e.resize(larger, cx))),
             )
             .child(

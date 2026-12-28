@@ -38,6 +38,8 @@ actions!(
         Italic,
         Larger,
         Smaller,
+        UseSize,
+        LeaveSize,
         SplitBox,
         JoinBoxes,
         DeleteBoxes,
@@ -55,6 +57,8 @@ const WINDOW: &str = "Workspace";
 pub const PAGE_LIST: &str = "PageList";
 /// The same for the pages themselves.
 pub const PAGES: &str = "Pages";
+/// The field for the size of letters.
+pub const SIZE: &str = "Size";
 /// Plain letters are shortcuts only while there's no text to type.
 const NOT_TYPING: &str = "Workspace && !Input";
 
@@ -90,6 +94,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-i", Italic, None),
         KeyBinding::new("cmd-shift-.", Larger, None),
         KeyBinding::new("cmd-shift-,", Smaller, None),
+        KeyBinding::new("tab", UseSize, Some(SIZE)),
+        KeyBinding::new("shift-tab", UseSize, Some(SIZE)),
+        KeyBinding::new("escape", LeaveSize, Some(SIZE)),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),

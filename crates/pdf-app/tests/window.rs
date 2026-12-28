@@ -1,8 +1,9 @@
 mod common;
 
-use common::{CMD, NONE, Screen, color, file, is_near, pdf};
+use common::{CMD, NONE, Screen, at, color, file, is_near, page, pdf};
 use gpui::*;
 use pdf::{PdfBuilder, simple};
+use pdf_app::Tool;
 use pdf_core::kurbo;
 use std::prelude::v1::test;
 
@@ -257,6 +258,30 @@ fn the_file_name_keeps_clear_of_the_window_buttons() {
     let is_empty = |x: usize| (10..42).all(|y| color(&shot, point(px(x as f32), px(y as f32))) == empty);
     // macOS draws its three buttons there, up to 79 points from the left.
     assert_eq!((0..200).find(|&x| !is_empty(x)).map(|x| x / 5 * 5), Some(90));
+}
+
+/// The title, the name of the file and the space between the buttons aren't anything to type into.
+#[test]
+fn a_click_on_the_title_does_not_take_the_keyboard() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    let places = [(100., 20.), (100., 38.), (500., 4.), (1000., 4.)].map(|(x, y)| point(px(x), px(y)));
+    s.click_after("14");
+    for place in places {
+        s.click(place);
+        // Without a caret, this picks a tool.
+        s.type_text("t");
+        s.right_click(place);
+        s.type_text("d");
+    }
+    assert_eq!((s.lines(0), s.view(|v, _| v.tool())), (vec!["Gate 14tdtdtdtd".to_owned()], Tool::EditText));
+    // It stays in the list of pages, too.
+    s.keys("cmd-shift-z cmd-z");
+    s.drop_files(&[file("b.pdf", &simple("B", 1))], point(px(700.), px(400.)));
+    let small = s.thumbnail(1).center();
+    s.click(small);
+    s.click(places[0]);
+    s.keys("backspace");
+    assert_eq!(s.project(|p, _| p.document().pages.len()), 1);
 }
 
 #[test]

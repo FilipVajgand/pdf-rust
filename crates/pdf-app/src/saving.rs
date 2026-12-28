@@ -67,6 +67,7 @@ enum Outcome {
 impl Workspace {
     /// Saves the document. Asks for a place if there's none yet. The task says whether it's saved.
     pub(crate) fn save(&mut self, what: Saving, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        self.use_typed(cx);
         let project = self.project.read(cx);
         if self.is_asking || project.document().pages.is_empty() {
             return Task::ready(false);
@@ -148,6 +149,11 @@ impl Workspace {
 
     // Closing
 
+    /// What's typed into the bar already is part of the document, also when you haven't pressed Enter yet.
+    fn use_typed(&self, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.use_typed(cx));
+    }
+
     /// Whether nothing would be lost if this window were gone.
     pub(crate) fn is_done(&self, cx: &App) -> bool {
         self.writes.count == 0 && self.project.read(cx).is_saved()
@@ -155,6 +161,7 @@ impl Workspace {
 
     /// Whether the window can close right now. If not, it closes later, unless you'd rather keep it.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.use_typed(cx);
         let is_done = self.is_done(cx);
         if !is_done {
             self.close(window, cx).detach();
@@ -388,6 +395,7 @@ pub fn quit(cx: &mut App) {
             let closing = cx.update(|cx| {
                 let closing = open_windows(cx).into_iter().find_map(|(window, workspace)| {
                     let close = |w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                        w.use_typed(cx);
                         (!w.is_done(cx)).then(|| {
                             window.activate_window();
                             w.close(window, cx)

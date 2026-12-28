@@ -48,6 +48,7 @@ impl PageView {
 
     /// Picks a tool. The same one again puts it away.
     pub fn pick(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_typed(cx);
         let is_new = tool != self.tool && !self.project.read(cx).document().pages.is_empty();
         self.put_tool_away(cx);
         if is_new && tool != Tool::EditText {

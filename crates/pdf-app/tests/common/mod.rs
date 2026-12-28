@@ -200,6 +200,9 @@ impl Screen {
         });
         let mut screen = Self { cx, window: window.into(), workspace };
         screen.settle();
+        // Only the window in front hears of the keyboard going from one thing to another.
+        screen.cx.update_window(screen.window, |_, window, _| window.activate_window()).unwrap();
+        screen.settle();
         screen
     }
 
@@ -410,6 +413,12 @@ impl Screen {
 
     pub fn here(&self) -> (AnyWindowHandle, Entity<Workspace>) {
         (self.window, self.workspace.clone())
+    }
+
+    /// Brings a window to the front.
+    pub fn activate(&mut self, window: &(AnyWindowHandle, Entity<Workspace>)) {
+        self.cx.update_window(window.0, |_, window, _| window.activate_window()).unwrap();
+        self.settle();
     }
 
     /// From now on, everything is about this window.

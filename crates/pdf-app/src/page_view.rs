@@ -280,6 +280,11 @@ impl PageView {
         });
     }
 
+    /// Applies what you typed into the bar, for when something happens without a click.
+    pub(crate) fn use_typed(&self, cx: &mut App) {
+        self.bar.update(cx, |bar, cx| bar.use_typed(cx));
+    }
+
     /// Scrolls so that a page starts at the top, unless all of it is in sight already.
     pub fn show_page(&mut self, page: PageId, cx: &mut Context<Self>) {
         self.hold_still(cx);

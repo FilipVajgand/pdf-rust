@@ -82,6 +82,161 @@ fn bar_takes_any_sensible_size() {
     }
 }
 
+/// Types a size for the first of two texts. `leave` is what happens next. Returns their sizes then.
+fn sizes_after(leave: impl FnOnce(&mut Screen)) -> (Screen, Vec<f64>) {
+    let mut s = Screen::new(&[page(&[at(50., 200., "Boarding at 14"), at(50., 100., "Seat 7A")].concat())]);
+    s.click_after("Boarding");
+    s.click(bar("size"));
+    s.keys("cmd-a");
+    s.type_text("20");
+    leave(&mut s);
+    let sizes = s.boxes(0).iter().map(|b| b.styles[0].size).collect();
+    (s, sizes)
+}
+
+#[test]
+fn a_typed_size_counts_however_you_go_on() {
+    type Way<'a> = (&'a str, &'a dyn Fn(&mut Screen), f64);
+    let beside = point(px(900.), px(600.));
+    let ways: [Way; 12] = [
+        ("Enter", &|s| s.keys("enter"), 20.),
+        ("Tab", &|s| s.keys("tab"), 20.),
+        ("Tab back", &|s| s.keys("shift-tab"), 20.),
+        ("the same text", &|s| s.click_after("Board"), 20.),
+        ("another text", &|s| s.click_after("Seat"), 20.),
+        ("beside the text", &|s| s.click(beside), 20.),
+        ("a right click", &|s| s.right_click(beside), 20.),
+        ("the title", &|s| s.click(point(px(500.), px(4.))), 20.),
+        ("larger", &|s| s.click(bar("larger")), 21.),
+        ("a tool", &|s| s.act(pdf_app::AddText), 20.),
+        ("a dialog", &|s| s.act(pdf_app::Sign), 20.),
+        ("Escape", &|s| s.keys("escape"), 12.),
+    ];
+    for (name, leave, size) in ways {
+        let (mut s, sizes) = sizes_after(leave);
+        assert_eq!(sizes, [size, 12.], "{name}");
+        if s.has_dialog() {
+            s.keys("escape");
+            s.wait(1.);
+        }
+        // It's one step, however often you've left the field since.
+        s.click_after("Board");
+        s.keys(if name == "larger" { "cmd-z cmd-z" } else { "cmd-z" });
+        let first = s.boxes(0).iter().find(|b| b.text().starts_with("Board")).unwrap().styles[0].size;
+        assert_eq!(first, 12., "{name}: undone");
+    }
+}
+
+/// Then the field still has the keyboard when you come back.
+#[test]
+fn half_a_size_does_not_count_while_another_window_is_in_front() {
+    let (mut s, _) = sizes_after(|s| s.keys("backspace"));
+    let first = s.here();
+    let second = s.open_window(page(&at(50., 200., "Another one")));
+    s.activate(&second);
+    s.go_to(&first);
+    s.activate(&first);
+    assert_eq!(s.boxes(0)[0].styles[0].size, 12.);
+    s.type_text("4");
+    s.keys("enter");
+    assert_eq!(s.boxes(0)[0].styles[0].size, 24.);
+    s.keys("cmd-z");
+    assert!(s.boxes(0).iter().all(|b| b.styles[0].size == 12.));
+}
+
+#[test]
+fn the_keyboard_goes_from_the_size_back_to_the_text() {
+    for key in ["enter", "tab", "shift-tab", "escape"] {
+        let (mut s, _) = sizes_after(|s| s.keys(key));
+        s.type_text("!");
+        assert_eq!(s.lines(0)[0], "Boarding! at 14", "{key}");
+    }
+}
+
+#[test]
+fn the_keyboard_comes_back_from_an_open_list() {
+    let title = point(px(500.), px(4.));
+    for control in ["font", "color"] {
+        for with_mouse in [false, true] {
+            let mut s = Screen::new(&[page(&at(50., 200., "Boarding at 14"))]);
+            s.click_after("Boarding");
+            let closed = s.shot("list-closed");
+            s.click(bar(control));
+            s.wait(0.5);
+            assert!(s.shot("list-open") != closed, "{control}");
+            if with_mouse {
+                s.click(title)
+            } else {
+                s.keys("escape")
+            }
+            s.wait(0.5);
+            s.type_text("!");
+            assert_eq!(s.lines(0), ["Boarding! at 14"], "{control}, with the mouse: {with_mouse}");
+        }
+    }
+}
+
+#[test]
+fn a_size_that_makes_no_sense_goes_away() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Boarding at 14"))]);
+    s.click_after("Boarding");
+    let field = |s: &mut Screen| {
+        let shot = s.shot("size-field");
+        let at = bar("size");
+        (0..80).map(|i| color(&shot, at + point(px(-20. + i as f32 / 2.), px(0.)))).collect::<Vec<_>>()
+    };
+    let before = field(&mut s);
+    for key in ["enter", "tab", "escape"] {
+        s.click(bar("size"));
+        s.keys("cmd-a");
+        s.type_text("abc");
+        s.keys(key);
+        s.wait(1.);
+        assert!(field(&mut s) == before, "{key}: it still says abc");
+    }
+}
+
+#[test]
+fn a_typed_size_is_saved() {
+    let target = file("a.pdf", b"").with_file_name("result.pdf");
+    let size = |path: &std::path::Path| {
+        let t = pdf_core::Source::open(path, None).ok().unwrap().page_text(0);
+        TextBox::from_block(&t, &t.blocks()[0]).styles[0].size
+    };
+    let (mut s, _) = sizes_after(|s| {
+        s.save_to(Some(target.clone()));
+        s.keys("cmd-s");
+    });
+    assert_eq!((size(&target), s.project(|p, _| p.is_saved())), (20., true));
+    // It's a change, so closing asks about it.
+    s.click(bar("size"));
+    s.keys("cmd-a");
+    s.type_text("30");
+    s.keys("cmd-w");
+    assert!(s.question().is_some());
+    s.answer("Save");
+    assert_eq!(size(&target), 30.);
+}
+
+#[test]
+fn quitting_asks_about_a_typed_size() {
+    let (mut s, _) = sizes_after(|s| s.act(pdf_app::Quit));
+    assert!(s.question().is_some());
+    s.answer("Cancel");
+    assert_eq!(s.boxes(0)[0].styles[0].size, 20.);
+}
+
+/// After a click on the title, the field still has the keyboard. The old size is a new one by then.
+#[test]
+fn a_typed_size_can_be_taken_back_in_its_field() {
+    let (mut s, sizes) = sizes_after(|s| s.click(point(px(500.), px(4.))));
+    assert_eq!(sizes[0], 20.);
+    s.keys("cmd-a");
+    s.type_text("12");
+    s.keys("enter");
+    assert_eq!(s.boxes(0)[0].styles[0].size, 12.);
+}
+
 #[test]
 fn bold_that_no_font_has() {
     let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
