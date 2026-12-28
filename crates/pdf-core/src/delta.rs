@@ -134,6 +134,7 @@ impl Changes<'_> {
     }
 
     fn finish(mut self) -> Option<Delta> {
+        self.keep_order();
         let (t, doc) = (self.t, &self.source.doc);
         let shows: BTreeSet<usize> = self.removed.iter().map(|&id| t.letters[id].show).collect();
         for show in shows.into_iter().map(|show| &t.shows[show]) {
@@ -187,19 +188,22 @@ impl Changes<'_> {
         None
     }
 
+    /// The note that a stream shows, if it's one.
+    fn note(&self, stream: usize) -> Option<&Dictionary> {
+        let StreamKind::Annotation { index, .. } = self.t.streams[stream].kind else { return None };
+        let doc = &self.source.doc;
+        let notes = get_array(doc, doc.get_dictionary(self.page).ok()?, b"Annots").iter();
+        notes.filter_map(|note| resolve(doc, note).as_dict().ok()).nth(index)
+    }
+
     /// The layer that all of a drawing or note is in.
     fn layer(&self, stream: usize) -> Option<Object> {
         let doc = &self.source.doc;
-        let (id, note) = match self.t.streams[stream].kind {
-            StreamKind::Page => return None,
-            StreamKind::Form { id, .. } => (id, None),
-            StreamKind::Annotation { index, id } => {
-                let notes = get_array(doc, doc.get_dictionary(self.page).ok()?, b"Annots").iter();
-                (id, notes.filter_map(|note| resolve(doc, note).as_dict().ok()).nth(index))
-            }
+        let (StreamKind::Form { id, .. } | StreamKind::Annotation { id, .. }) = self.t.streams[stream].kind else {
+            return None;
         };
         let own = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
-        [Some(own), note].into_iter().flatten().find_map(|dict| dict.get(b"OC").ok()).cloned()
+        [Some(own), self.note(stream)].into_iter().flatten().find_map(|dict| dict.get(b"OC").ok()).cloned()
     }
 
     /// Adds a changed copy of a drawing.

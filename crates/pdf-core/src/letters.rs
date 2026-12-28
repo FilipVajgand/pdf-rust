@@ -32,6 +32,27 @@ pub struct PageText {
     /// Areas and pictures that may hide what's below them. Each comes with the number of `shows` that are
     /// drawn before it.
     pub(crate) painted: Vec<(usize, Rect)>,
+    /// What notes and form fields paint. They're all above the page.
+    pub(crate) above: Vec<Above>,
+}
+
+/// Something that a note or form field paints.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Above {
+    /// Its place in [`PageText::streams`].
+    pub note: usize,
+    pub area: Rect,
+    pub paint: Paint,
+}
+
+/// What it does to the things below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Paint {
+    Hides,
+    /// It only colours them, like a marker.
+    Tints,
+    /// Letters and lines are too thin to hide much.
+    Thin,
 }
 
 /// A list of instructions: the page's own, or those of a drawing it uses.
@@ -230,6 +251,17 @@ impl PageText {
             one => one,
         };
         if let Some(Operand::Str(bytes)) = written { &bytes[start..start + len] } else { &[] }
+    }
+
+    /// The note that a stream is a part of, by its place in `streams`.
+    pub(crate) fn note_of(&self, mut stream: usize) -> Option<usize> {
+        loop {
+            stream = match self.streams[stream].kind {
+                StreamKind::Page => return None,
+                StreamKind::Annotation { .. } => return Some(stream),
+                StreamKind::Form { parent, .. } => parent,
+            }
+        }
     }
 
     /// What applied to the first letter of the instruction that wrote this one.

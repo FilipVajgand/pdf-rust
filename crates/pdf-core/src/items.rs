@@ -133,6 +133,19 @@ impl Item {
         Rect::from_origin_size(Point::ZERO, self.size)
     }
 
+    /// The places on the page where something is drawn.
+    pub(crate) fn painted(&self) -> Vec<Rect> {
+        let own = match &self.what {
+            What::Picture(_) => vec![self.area()],
+            What::Ink(ink) => {
+                let lines = ink.strokes.iter().flat_map(|stroke| smooth(stroke).segments().collect::<Vec<_>>());
+                lines.map(|line| line.bounding_box().inflate(ink.width / 2.0, ink.width / 2.0)).collect()
+            }
+            What::Highlight(marker) => marker.areas.iter().map(|area| around(area.iter().copied())).collect(),
+        };
+        own.into_iter().map(|area| self.frame.transform_rect_bbox(area)).collect()
+    }
+
     /// How many points a unit of its own space is on the page.
     fn scale(&self) -> f64 {
         self.frame.determinant().abs().sqrt()

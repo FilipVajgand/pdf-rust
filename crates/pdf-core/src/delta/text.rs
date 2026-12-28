@@ -180,6 +180,7 @@ impl<'a> Changes<'a> {
         write_color(&mut out, b.styles[part[0].style].color, mode);
         let ctm = show.map_or(Affine::IDENTITY, |show| show.state.ctm);
         self.write_text(&mut out, &mut names, ctm, b, part);
+        self.uncover(areas, false);
         let room = b.usual_size.max(1.0);
         let all = areas.iter().copied().reduce(|a, b| a.union(b)).unwrap_or_default().inflate(room, room);
         self.put_on_top(stream, show.map(|show| show.op), show.map(|show| &show.state), all, names, out);

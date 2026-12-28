@@ -50,6 +50,11 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - A line in the colour of its words takes their new colour, and gets thicker with larger letters.
 - Lines that meet other lines, areas with round corners, and links wider than their text stay where they are. They look like tables, cells and buttons. *If wrong: such a line keeps its old length.*
 
+## Comments and form fields
+
+- What you add is always visible. A field or comment that would hide it becomes part of the page, with those below it. Empty fields, markers, links and comment icons stay what they are. *If wrong: such a field can't be filled in any more in another program.*
+- When you change text that a comment is about, and the comment has one of the words that went, its text goes too. *If wrong: the comment has to be written again.*
+
 ## New text
 
 - After one new box, the tool goes back to "Edit text". The next click is usually meant for text that's there. *If wrong: ten boxes take ten more presses of T.*
@@ -112,7 +117,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Fonts with adjustable weight only offer their normal one.
 - Only PNG and JPEG pictures can be added.
 - A highlight doesn't follow when the text below it changes, until the file is saved and opened again. Highlights from other programs that cover several lines never follow.
-- New text on top of a page is still below its notes and form fields.
+
 - Nothing says that a file was damaged. Parts that nothing could recover are missing.
 - The coloured frames LaTeX puts around links aren't drawn. A link goes, together with its frame, when its target page isn't in the document any more.
 - On two of 72 real pages, a typed letter takes longer than 1/30 s to show.

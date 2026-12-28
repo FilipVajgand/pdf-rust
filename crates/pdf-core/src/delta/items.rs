@@ -42,6 +42,7 @@ impl Changes<'_> {
             }
         }
         out.extend(b"Q\n");
+        self.uncover(&item.painted(), matches!(item.what, What::Picture(_)));
         self.changed(0).on_top.extend(out);
     }
 

@@ -1,15 +1,15 @@
-//! What becomes of the page's notes and form fields when its text changes.
+//! What becomes of the page's notes and form fields when something changes.
 
 use super::{Changes, write::number};
 use crate::{
-    Letter,
+    Letter, StreamKind,
     blocks::is_blank,
-    letters::around,
+    letters::{Above, Paint, around},
     objects::{get, get_array, is_name, resolve},
 };
 use hayro::vello_cpu::kurbo::{Point, Rect};
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat, decode_text_string};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -24,6 +24,52 @@ pub struct Notes {
 type Listed<'a> = (&'a Object, &'a Dictionary);
 
 impl Changes<'_> {
+    /// Makes sure that something new at the top of the page can be seen. Notes and form fields are drawn above the
+    /// page, so those that would hide it become a part of the page, below it. A picture hides their letters and lines
+    /// too.
+    pub fn uncover(&mut self, areas: &[Rect], is_picture: bool) {
+        let is_in_the_way = |above: &&Above| {
+            (is_picture || above.paint == Paint::Hides) && areas.iter().any(|&area| overlaps(above.area, area))
+        };
+        let notes: BTreeSet<usize> = self.t.above.iter().filter(is_in_the_way).map(|above| above.note).collect();
+        for note in notes.into_iter().filter(|&note| self.is_only_a_look(note)).collect::<Vec<_>>() {
+            self.changed(note);
+        }
+    }
+
+    /// What becomes part of the page is below all other notes. Those that were below it have to come along, or they'd
+    /// cover it.
+    pub fn keep_order(&mut self) {
+        let t = self.t;
+        let mut flat: BTreeSet<usize> = self.streams.keys().filter_map(|&stream| t.note_of(stream)).collect();
+        if flat.is_empty() {
+            return;
+        }
+        let painted = |note: usize| t.above.iter().filter(move |above| above.note == note).map(|above| above.area);
+        let mut areas: Vec<Rect> = flat.iter().copied().flat_map(painted).collect();
+        for note in (0..t.streams.len()).rev() {
+            let is_note = matches!(t.streams[note].kind, StreamKind::Annotation { .. });
+            if !is_note || flat.contains(&note) || !self.is_only_a_look(note) {
+                continue;
+            }
+            let is_below = flat.range(note..).next().is_some();
+            if is_below && painted(note).any(|area| areas.iter().any(|&other| overlaps(area, other))) {
+                flat.insert(note);
+                areas.extend(painted(note));
+                self.changed(note);
+            }
+        }
+    }
+
+    /// Whether a note is nothing more than what's drawn. The others have a text or file that people open, or lead
+    /// somewhere.
+    fn is_only_a_look(&self, stream: usize) -> bool {
+        const MORE: [&[u8]; 8] =
+            [b"Text", b"Link", b"FileAttachment", b"Sound", b"Movie", b"Screen", b"RichMedia", b"3D"];
+        let kind = self.note(stream).and_then(|note| get(&self.source.doc, note, b"Subtype")?.as_name().ok());
+        kind.is_some_and(|kind| !MORE.contains(&kind))
+    }
+
     /// Leaves out those that are part of the page now, and puts links in their new places.
     pub fn notes(&self, page: &Dictionary, flat: &BTreeMap<usize, Vec<u8>>) -> Notes {
         let doc = &self.source.doc;
@@ -140,6 +186,10 @@ fn with_answers(mut notes: HashSet<usize>, belongs_to: &[Option<usize>]) -> Hash
         next.extend(answers.get(&note).into_iter().flatten().filter(|&&answer| notes.insert(answer)));
     }
     notes
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
 fn area(doc: &Document, note: &Dictionary) -> Option<Rect> {

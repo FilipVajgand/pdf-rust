@@ -1,14 +1,14 @@
 //! Compares my list of letters with what the drawing engine really draws.
 
-use super::{Letter, PageText, Show, around, corners, is_upright, walk::Glyph};
-use crate::draw::interpreter_settings;
+use super::{Above, Letter, PageText, Paint as Effect, Show, StreamKind, around, corners, is_upright, walk::Glyph};
+use crate::{blocks::is_blank, draw::interpreter_settings};
 use hayro::{
     hayro_interpret::{
-        BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, Paint,
-        SoftMask, font::GlyphRun, interpret_page,
+        BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
+        InterpreterSettings, Paint, RenderContent, SoftMask, font::GlyphRun, interpret_page,
     },
     hayro_syntax::page::Page,
-    vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect},
+    vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape},
 };
 
 /// How far two positions may be apart, in points.
@@ -20,15 +20,47 @@ pub(super) fn compare(text: &mut PageText, glyphs: &[Glyph], page: &Page<'_>) {
     let area = page.intersected_crop_box();
     let area = Rect::new(area.x0, area.y0, area.x1, area.y1);
     text.area = area;
-    let mut context =
-        Context::new(Affine::IDENTITY, area, &InterpreterCache::new(), page.xref(), interpreter_settings());
-    interpret_page(page, &mut context, &mut heard);
+    let cache = InterpreterCache::new();
+    let hear = |render_content, heard: &mut Listener| {
+        let settings = InterpreterSettings { render_content, ..interpreter_settings() };
+        let mut context = Context::new(Affine::IDENTITY, area, &cache, page.xref(), settings);
+        interpret_page(page, &mut context, heard);
+    };
+    hear(RenderContent::PAGE, &mut heard);
+    (heard.clips, heard.groups, heard.is_page_over) = (vec![], vec![], true);
+    hear(RenderContent::ANNOTATIONS, &mut heard);
 
     text.agrees = matches(text, glyphs, &heard, area);
     for letter in &mut text.letters {
         letter.movable &= letter.visible && text.agrees;
         letter.editable &= letter.movable;
     }
+    text.above = above(text, &heard);
+}
+
+/// What the page's notes paint, for each of them.
+fn above(text: &PageText, heard: &Listener) -> Vec<Above> {
+    let mut above = vec![];
+    let mut heard = heard.notes.iter();
+    for (note, stream) in text.streams.iter().enumerate() {
+        let (StreamKind::Annotation { .. }, Some(clip)) = (stream.kind, stream.start.clip) else { continue };
+        // Those in a hidden layer aren't drawn.
+        let mut rest = heard.clone();
+        if let Some((_, painted)) = rest.find(|(area, _)| is_same(*area, clip.bounds)) {
+            above.extend(painted.iter().map(|&(area, paint)| Above { note, area, paint }));
+            heard = rest;
+        }
+    }
+    for letter in text.letters.iter().filter(|letter| letter.visible && !is_blank(letter)) {
+        if let Some(note) = text.note_of(letter.place.stream) {
+            above.push(Above { note, area: letter.on_page(), paint: Effect::Thin });
+        }
+    }
+    above
+}
+
+fn is_same(a: Rect, b: Rect) -> bool {
+    [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|off| off.abs() < 0.1)
 }
 
 fn matches(text: &mut PageText, glyphs: &[Glyph], heard: &Listener, page: Rect) -> bool {
@@ -84,8 +116,12 @@ struct Listener {
     painted: Vec<(usize, Rect)>,
     /// The box everything is currently cut to. `None` if it's another shape.
     clips: Vec<Option<Rect>>,
-    /// For each group being drawn, whether it covers what's below.
-    groups: Vec<bool>,
+    /// For each group being drawn, whether it's solid, and what it does to the things below.
+    groups: Vec<(bool, Effect)>,
+    /// Now it's drawing the notes.
+    is_page_over: bool,
+    /// The area of each note, and what it paints there.
+    notes: Vec<(Rect, Vec<(Rect, Effect)>)>,
 }
 
 /// The letters of one instruction.
@@ -131,6 +167,22 @@ impl Cover {
 }
 
 impl Listener {
+    /// Remembers what a note paints.
+    fn note(&mut self, area: Rect, to_page: Affine, effect: Effect) {
+        let Some((all, painted)) = self.notes.last_mut() else { return };
+        let area = around(&corners(area, to_page)).intersect(self.clips.last().copied().flatten().unwrap_or(*all));
+        if area.width() > 0.0 && area.height() > 0.0 {
+            let is_thin = area.width().min(area.height()) <= 1.0;
+            let tints = self.groups.iter().any(|group| group.1 == Effect::Tints);
+            let effect = match effect {
+                _ if is_thin => Effect::Thin,
+                Effect::Hides if tints => Effect::Tints,
+                effect => effect,
+            };
+            painted.push((area, effect));
+        }
+    }
+
     fn paint(&mut self, area: Rect, to_page: Affine) {
         let area = around(&corners(area, to_page));
         let area = self.clips.last().copied().flatten().map_or(area, |clip| area.intersect(clip));
@@ -142,7 +194,7 @@ impl Listener {
     fn cover(&mut self, area: Rect, to_page: Affine, solid: bool) {
         let edges = corners(area, to_page);
         let clip = self.clips.last().copied().unwrap_or(Some(Rect::new(-1e9, -1e9, 1e9, 1e9)));
-        if let Some(clip) = clip.filter(|_| solid && self.groups.iter().all(|g| *g) && is_upright(&edges)) {
+        if let Some(clip) = clip.filter(|_| solid && self.groups.iter().all(|g| g.0) && is_upright(&edges)) {
             let area = around(&edges).intersect(clip);
             if area.width() > 1.0 && area.height() > 1.0 {
                 self.covers.push(Cover { after: self.runs.len(), area });
@@ -158,8 +210,18 @@ impl<'a> Device<'a> for Listener {
     }
 
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-        if !matches!(mode, DrawMode::Stroke(_)) {
+        let is_seen = self.is_page_over && color(&props.paint).is_none_or(|c| c[3] > 0);
+        if let DrawMode::Stroke(stroke) = mode {
+            // A frame doesn't hide what's inside it, so each of its lines counts for itself.
+            let by = f64::from(stroke.line_width) / 2.0;
+            for line in path.segments().filter(|_| is_seen) {
+                self.note(line.bounding_box().inflate(by, by), props.transform, Effect::Thin);
+            }
+        } else {
             self.paint(path.control_box(), props.transform);
+            if is_seen {
+                self.note(path.control_box(), props.transform, effect(props.blend_mode));
+            }
         }
         let solid = props.soft_mask.is_none()
             && props.blend_mode == BlendMode::Normal
@@ -170,18 +232,23 @@ impl<'a> Device<'a> for Listener {
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        let area = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
+        self.note(area, props.transform, effect(props.blend_mode));
         if let Image::Raster(raster) = &image {
             let dict = raster.stream().dict();
             let see_through =
                 dict.contains_key("SMask") || dict.contains_key("Mask") || dict.contains_key("SMaskInData");
             let solid = !see_through && props.soft_mask.is_none() && props.blend_mode == BlendMode::Normal;
-            let area = Rect::new(0.0, 0.0, raster.width() as f64, raster.height() as f64);
             self.paint(area, props.transform);
             self.cover(area, props.transform, solid);
         }
     }
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
+        if self.is_page_over && self.clips.is_empty() {
+            // Every note starts with its own area.
+            self.notes.push((clip.path.bounding_box(), vec![]));
+        }
         let last = self.clips.last().copied().unwrap_or(Some(Rect::new(-1e9, -1e9, 1e9, 1e9)));
         self.clips.push(last.zip(as_box(&clip.path)).map(|(a, b)| a.intersect(b)));
     }
@@ -198,12 +265,17 @@ impl<'a> Device<'a> for Listener {
         _: bool,
         _: bool,
     ) {
-        self.groups.push(opacity >= 1.0 && mask.is_none() && blend == BlendMode::Normal);
+        self.groups.push((opacity >= 1.0 && mask.is_none() && blend == BlendMode::Normal, effect(blend)));
     }
 
     fn pop_transparency_group(&mut self) {
         self.groups.pop();
     }
+}
+
+/// These let dark letters through, however solid the colour is.
+fn effect(blend: BlendMode) -> Effect {
+    if matches!(blend, BlendMode::Multiply | BlendMode::Darken) { Effect::Tints } else { Effect::Hides }
 }
 
 fn color(paint: &Paint<'_>) -> Option<[u8; 4]> {
