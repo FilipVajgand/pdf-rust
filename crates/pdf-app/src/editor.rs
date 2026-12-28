@@ -662,7 +662,8 @@ impl TextEditor {
                 let by = on_page - from;
                 let is_moving = is_moving || by.hypot() * scale_of(self.to_window) >= DRAG;
                 if is_moving {
-                    self.change(Kind::Dragging, cx, |b, _| b.frame = Affine::translate(by) * frame);
+                    let now = self.keep_on_page(Affine::translate(by) * frame, frame);
+                    self.change(Kind::Dragging, cx, |b, _| b.frame = now);
                 }
                 self.drag = Some(Drag::Move { from, frame, is_moving });
             }
@@ -671,9 +672,35 @@ impl TextEditor {
         cx.notify();
     }
 
+    /// The page's paper, as it's shown.
+    fn paper(&self) -> Rect {
+        let (width, height) = self.seen.size();
+        Rect::new(0., 0., width, height)
+    }
+
+    /// Moves a box back so far that its text stays on the page. Nobody would find it anywhere else.
+    fn keep_on_page(&self, wanted: Affine, before: Affine) -> Affine {
+        let letters = self.arranged.lines.iter().flat_map(|line| &line.at);
+        let ends = letters.map(|at| (at.x, at.x + at.width)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let mut text = self.arranged.bounds;
+        // The box can be much wider.
+        (text.x0, text.x1) = ends.unwrap_or((text.x0, text.x1));
+        let to_view = self.seen.to_view();
+        let seen = |frame: Affine| (to_view * frame).transform_rect_bbox(text);
+        // Some of it may be beyond the edge already. It can stay there, but it doesn't go any further.
+        let (now, room) = (seen(wanted), self.paper().union(seen(before)));
+        let back = |from: f64, to: f64, start: f64, end: f64| (start - from).max(0.) + (end - to).min(0.);
+        let back = Vec2::new(back(now.x0, now.x1, room.x0, room.x1), back(now.y0, now.y1, room.y0, room.y1));
+        to_view.inverse() * Affine::translate(back) * to_view * wanted
+    }
+
     /// Puts one side of the box at `x`. The other one stays where it is, and the text wraps.
     fn set_side(&mut self, right: bool, x: f64, cx: &mut Context<Self>) {
         let bounds = self.arranged.bounds;
+        // Text at that side would leave the page along with it. Some is beyond the edge already.
+        let to_box = (self.seen.to_view() * self.text.frame).inverse();
+        let page = to_box.transform_rect_bbox(self.paper()).union(bounds);
+        let x = x.clamp(page.x0, page.x1);
         // There has to be room for a letter.
         let least = self.text.usual_size;
         let (x0, x1) =

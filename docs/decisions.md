@@ -38,6 +38,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Text below a later solid box or picture can't be clicked, because many online editors cover old text with a white box. *If wrong: a letter below a picture that's only partly see-through can't be edited.*
 - Text that would be cut off or hidden in its old place goes to the top of the page, with its colour and layer. *If wrong: it's above something that used to be above it.*
 - The amber outline only counts letters you added or moved. Many files have boxes that touch already.
+- Dragged text stays on its page, because letters beyond the edge would be lost. It can't go to another page either, since its fonts belong to this one. *If wrong: it has to be copied into a new box there.*
 - A triple click selects the line you see. Tab does nothing, because PDFs have no tabs.
 - Shift-click chooses several boxes, Backspace deletes them, Escape lets go.
 

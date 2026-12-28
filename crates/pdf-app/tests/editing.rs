@@ -349,6 +349,105 @@ fn drag_outline_moves() {
     assert_eq!(s.find(0, "Gate 14"), gate);
 }
 
+/// Nobody would find it again anywhere else, not even in the saved file.
+#[test]
+fn text_can_not_be_dragged_off_its_page() {
+    let mut s = Screen::new(&[two_pages()]);
+
+    for turned in [false, true] {
+        if turned {
+            s.keys("escape escape");
+            let first = s.thumbnail(0).center();
+            s.click(first);
+            s.keys("cmd-r");
+        }
+        // The next page is below this one.
+        for (x, y) in [(0., 700.), (0., -700.), (-900., 0.), (900., 0.), (900., 900.)] {
+            let words = s.find(0, "Gate");
+            s.click(words.center());
+            // The handles for the sides are where the text starts and ends.
+            let (area, middle) = (s.outline(), s.outline().center());
+            let edge = if turned { point(area.right(), middle.y) } else { point(middle.x, area.top()) };
+            s.drag(edge, edge + point(px(x), px(y)));
+            // Not only its middle: letters beyond the edge would be gone when the file is opened again.
+            let (paper, text) = (s.page(0).dilate(px(1.)), s.find(0, "Gate 14"));
+            assert!(text.is_contained_within(&paper), "{x} {y}: {text:?} isn't on {paper:?}");
+            let gaps = [text.left() - paper.left(), paper.right() - text.right(), text.top() - paper.top()];
+            assert!(gaps.into_iter().chain([paper.bottom() - text.bottom()]).any(|gap| gap < px(12.)), "{x} {y}");
+            assert_eq!(s.lines(1), ["Seat 7A"]);
+            // It's one step to undo, as always.
+            s.keys("cmd-z");
+            assert_eq!(s.find(0, "Gate"), words);
+        }
+    }
+}
+
+/// A box can be much wider than its text, and any line can be the longest.
+#[test]
+fn the_text_counts_and_not_its_box() {
+    let mut s = Screen::new(&[page(&at(50., 200., "Gate 14"))]);
+    s.click_after("Gate");
+    let right = s.handle(true);
+    s.drag(right, right + point(px(400.), px(0.)));
+    s.click_after("14");
+    s.keys("enter");
+    s.type_text("opens at noon");
+    let grab = |s: &mut Screen| point(s.outline().center().x, s.outline().top());
+    let (edge, before) = (grab(&mut s), s.find(0, "Gate"));
+    s.drag(edge, edge + point(px(200.), px(0.)));
+    assert!(is_near(s.find(0, "Gate").left(), before.left() + px(200.), 1.));
+    let edge = grab(&mut s);
+    s.drag(edge, edge + point(px(900.), px(0.)));
+    let (paper, longest) = (s.page(0), s.find(0, "opens at noon"));
+    assert!(is_near(longest.right(), paper.right(), 2.), "{longest:?} {paper:?}");
+}
+
+/// Text can be partly beyond the edge, because it got longer there. It doesn't jump when it's picked up.
+#[test]
+fn text_beyond_the_edge_moves_smoothly() {
+    let mut s = Screen::new(&[page(&at(330., 200., "Gate 14"))]);
+    s.click_after("14");
+    s.type_text(" and much more");
+    let (right, words, paper) = (s.handle(true), s.find(0, "Gate"), s.page(0));
+    assert!(right.x > paper.right() + px(50.));
+    s.drag(right, right - point(px(10.), px(0.)));
+    assert!(is_near(s.handle(true).x, right.x - px(10.), 1.), "{right:?} {:?}", s.handle(true));
+    s.keys("cmd-z");
+    let edge = point(s.outline().left() + px(30.), s.outline().top());
+    // There and back again.
+    s.press(edge, NONE, 1);
+    s.move_to(edge - point(px(300.), px(0.)), Some(MouseButton::Left));
+    assert!(s.handle(true).x < paper.right());
+    s.move_to(edge, Some(MouseButton::Left));
+    s.release(edge, NONE, 1);
+    assert_eq!((s.find(0, "Gate"), s.handle(true)), (words, right));
+    s.drag(edge, edge + point(px(-20.), px(60.)));
+    let now = s.find(0, "Gate");
+    assert!(is_near(now.left(), words.left() - px(20.), 1.) && is_near(now.top(), words.top() + px(60.), 1.));
+    // It can't go further out.
+    let edge = point(s.outline().left() + px(30.), s.outline().top());
+    s.drag(edge, edge + point(px(200.), px(0.)));
+    assert!(is_near(s.find(0, "Gate").left(), now.left(), 1.));
+}
+
+#[test]
+fn a_side_stops_at_the_edge_of_the_page() {
+    let mut s = Screen::new(&[page(&at(150., 200., "Gate 14"))]);
+    let paper = s.page(0).dilate(px(1.));
+    for align in ["left", "center", "right"] {
+        for right in [true, false] {
+            s.click_after("Gate");
+            s.click(bar(align));
+            let side = s.handle(right);
+            s.drag(side, side + point(px(if right { 900. } else { -900. }), px(0.)));
+            let (text, side) = (s.find(0, "Gate 14"), s.handle(right).x);
+            assert!(paper.left() < text.left() && text.right() < paper.right(), "{align} {right}: {text:?} {paper:?}");
+            assert!(is_near(side, if right { paper.right() } else { paper.left() }, 8.), "{align} {right}: {side:?}");
+            s.keys("cmd-z cmd-z");
+        }
+    }
+}
+
 #[test]
 fn amber_when_overlapping() {
     let mut s = Screen::new(&[page(&[at(50., 200., "1 December"), at(125., 200., "Paris")].concat())]);
