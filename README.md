@@ -24,3 +24,11 @@ You need Rust 1.101 or newer and Apple's command line tools (`xcode-select --ins
 zsh scripts/bundle.sh
 open "target/PDF Rust.app"
 ```
+
+You can copy the app to your Applications folder. After that, `cargo clean` frees the several gigabytes that building needs.
+
+## Where it stands
+
+Parked on 28 December 2026. The app does everything in the design. What's missing and what hasn't been tried yet is at the end of [decisions and known gaps](docs/decisions.md#known-gaps).
+
+To go on with it, start with `cargo test --workspace`. Many of the tests also check real files, if there are any: put PDFs into `samples/`, or their paths into `samples/list.txt`, one per line. Git ignores that folder, so your files stay with you.
