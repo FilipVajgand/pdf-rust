@@ -6,7 +6,7 @@
 use crate::blocks::{Align, Block, is_blank};
 use crate::layout::{Measure, layout};
 use crate::{FaceId, Letter, Mark, PageText, marks};
-use hayro::vello_cpu::kurbo::{Affine, Vec2};
+use hayro::vello_cpu::kurbo::{Affine, Point, Vec2};
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
@@ -37,6 +37,14 @@ pub enum Color {
     Rgb([u8; 3]),
 }
 
+/// A letter that's drawn again below itself, to look bolder or to have a shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterCopy {
+    /// How far it is from the letter.
+    pub away: Vec2,
+    pub color: Color,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub font: FontUse,
@@ -50,8 +58,8 @@ pub struct Style {
     /// Extra room after each letter.
     pub spacing: f64,
     pub color: Color,
-    /// Where each letter is drawn again, to look bolder.
-    pub copies: Vec<Vec2>,
+    /// From the lowest one up.
+    pub copies: Vec<LetterCopy>,
     /// Which underlines, links and so on these letters have: places in `Origin::marks`.
     pub marks: Vec<usize>,
 }
@@ -293,7 +301,8 @@ impl TextBox {
             (Color::File { show: a, .. }, Color::File { show: b, .. }) => a == b || t.same_paint(*a, *b),
             _ => a == b,
         };
-        let same = |s: &Style| same_color(&s.color, &style.color) && s.has_same_shape(&style);
+        let same =
+            |s: &Style| s.has_same_shape(&style) && s.colors().zip(style.colors()).all(|(a, b)| same_color(&a, &b));
         self.styles.iter().position(same).unwrap_or_else(|| {
             self.styles.push(style);
             self.styles.len() - 1
@@ -301,7 +310,7 @@ impl TextBox {
     }
 
     pub(crate) fn style_index(&mut self, style: Style) -> usize {
-        let same = |s: &Style| s.color == style.color && s.has_same_shape(&style);
+        let same = |s: &Style| s.has_same_shape(&style) && s.colors().eq(style.colors());
         self.styles.iter().position(same).unwrap_or_else(|| {
             self.styles.push(style);
             self.styles.len() - 1
@@ -476,8 +485,15 @@ impl Style {
     fn of(t: &PageText, block: &Block, id: usize, to_box: Affine, baseline: f64, spacing: f64) -> Self {
         let letter = &t.letters[id];
         let [wide, _, lean, tall, x, y] = (to_box * letter.matrix).as_coeffs();
-        let copy = |c: &&(usize, usize)| c.0 == id;
-        let place = |id: usize| to_box * t.letters[id].origin();
+        let color = Color::File { show: letter.show, seen: letter.color };
+        let copies = block.copies.iter().filter(|copy| copy.0 == id).map(|&(_, below)| {
+            let copy = &t.letters[below];
+            let is_same = t.same_paint(copy.show, letter.show);
+            LetterCopy {
+                away: to_box * copy.origin() - Point::new(x, y),
+                color: if is_same { color } else { Color::File { show: copy.show, seen: copy.color } },
+            }
+        });
         Self {
             font: FontUse::Pdf(letter.font),
             size: -tall,
@@ -485,14 +501,8 @@ impl Style {
             slant: -lean / tall,
             rise: baseline - y,
             spacing: spacing * wide,
-            color: Color::File { show: letter.show, seen: letter.color },
-            copies: block
-                .copies
-                .iter()
-                .filter(copy)
-                .map(|c| place(c.1) - Vec2::new(x, y))
-                .map(|p| p.to_vec2())
-                .collect(),
+            color,
+            copies: copies.collect(),
             marks: vec![],
         }
     }
@@ -503,7 +513,23 @@ impl Style {
         self.size = size;
         self.rise *= times;
         self.spacing *= times;
-        self.copies.iter_mut().for_each(|copy| *copy *= times);
+        self.copies.iter_mut().for_each(|copy| copy.away *= times);
+    }
+
+    /// A shadow keeps its own colour, unless it had the same one.
+    pub fn set_color(&mut self, color: Color) {
+        let old = self.color;
+        let is_same = |copy: Color| match (copy, old) {
+            (Color::File { seen: Some(copy), .. }, Color::File { seen: Some(old), .. }) => copy == old,
+            _ => copy == old,
+        };
+        self.copies.iter_mut().filter(|copy| is_same(copy.color)).for_each(|copy| copy.color = color);
+        self.color = color;
+    }
+
+    /// Its own, and those of its copies.
+    fn colors(&self) -> impl Iterator<Item = Color> + '_ {
+        std::iter::once(self.color).chain(self.copies.iter().map(|copy| copy.color))
     }
 
     /// Everything but the colour is the same.
@@ -517,7 +543,7 @@ impl Style {
             && near(self.rise, other.rise, 0.01 * em)
             && near(self.spacing, other.spacing, 1e-3 * em)
             && self.copies.len() == other.copies.len()
-            && self.copies.iter().zip(&other.copies).all(|(a, b)| (*a - *b).hypot() < 0.01 * em)
+            && self.copies.iter().zip(&other.copies).all(|(a, b)| (a.away - b.away).hypot() < 0.01 * em)
             && self.marks == other.marks
     }
 }

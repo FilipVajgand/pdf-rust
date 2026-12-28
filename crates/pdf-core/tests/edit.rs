@@ -2,13 +2,14 @@
 
 mod common;
 
-use common::{PdfBuilder, editing::*, for_each_real_file, poppler_text, text_page};
+use common::{PdfBuilder, editing::*, for_each_real_file, pixel, poppler_text, text_page};
 use lopdf::{Dictionary, Object, Stream, dictionary};
 use pdf_core::{
     Color, Document, Edit, FontUse, PageFonts, PageText, Source, Style, TextBox, draw, installed,
     kurbo::{Affine, Vec2},
     layout, to_bytes,
 };
+use std::collections::HashSet;
 
 #[test]
 fn one_becomes_twelve_december() {
@@ -673,6 +674,157 @@ fn letters_drawn_twice_stay_bold() {
     let blocks = t.blocks();
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks.iter().map(|b| b.copies.len()).max(), Some("12 December".len()));
+}
+
+/// The old text can be seen, but only because the box that comes later hardly touches it.
+#[test]
+fn a_box_beside_the_text_does_not_hide_what_is_new() {
+    for (text, shape) in [
+        ("1 December", "113.5 90 80 30 re"),
+        ("1 December", "115 90 80 30 re"),
+        ("1 December", "116 90 80 30 re"),
+        ("1 December", "120 90 80 30 re"),
+        // There's only a gap where this one is.
+        ("1 December   at noon", "117 90 m 125 90 l 125 120 l 121 123 l 117 120 l"),
+    ] {
+        let o = page(&format!("BT /F1 12 Tf 50 100 Td ({text}) Tj ET 0.9 g {shape} f"));
+        let before = o.boxed("1 Dec");
+        let mut b = before.clone();
+        change(&o.f, &mut b, "December", "DecemberWWW");
+        let picture = draw(&o.put(&b).pages[0], 2.0, None).unwrap();
+        // The page has a height of 200, and these letters go from 116 to 150.
+        let ink = (240..250).flat_map(|x| (182..200).map(move |y| (f64::from(x), f64::from(y))));
+        let ink = ink.filter(|&(x, y)| pixel(&picture, x, y)[0] < 60).count();
+        assert!(ink > 20, "{text} {shape}: {ink}");
+    }
+}
+
+/// The date in two looks, one a little beside the other.
+fn date_with_shadow(below: &str, between: &str, above: &str) -> Open {
+    let date = |x: f64, y: f64, look: &str| format!("q {look} BT /F1 12 Tf {x} {y} Td (1 December) Tj ET Q\n");
+    let content = date(50.8, 99.2, below) + between + &date(50.0, 100.0, above);
+    let faint = dictionary! { "ca" => 0.3 };
+    let numbers = |all: &[i64]| Object::from(all.iter().map(|&n| n.into()).collect::<Vec<Object>>());
+    let shades = dictionary! {
+        "FunctionType" => 2, "Domain" => numbers(&[0, 1]), "N" => 1,
+        "C0" => numbers(&[0, 1, 0]), "C1" => numbers(&[0, 0, 1]),
+    };
+    let shades = dictionary! {
+        "ShadingType" => 2, "ColorSpace" => "DeviceRGB", "Coords" => numbers(&[0, 0, 300, 0]), "Function" => shades,
+    };
+    let shades = dictionary! { "Shades" => dictionary! { "PatternType" => 2, "Shading" => shades } };
+    let page = PdfBuilder::new().font("F1", "Helvetica").page_with(300.0, 200.0, &content, |_, page| {
+        page.set("Resources", dictionary! { "ExtGState" => dictionary! { "Faint" => faint }, "Pattern" => shades });
+    });
+    open(page.build())
+}
+
+/// The looks of every letter with this text, in the order they're painted.
+fn looks(saved: &Source, text: &str) -> Vec<(u8, Option<[u8; 4]>)> {
+    let t = saved.page_text(0);
+    t.letters.iter().filter(|l| l.text == text).map(|l| (t.state_of(l).mode, l.color)).collect()
+}
+
+/// Some text has a shadow or a bright line around it, which is the same text again below it.
+#[test]
+fn shadows_keep_their_look() {
+    let black = [0, 0, 0, 255];
+    for (below, wanted) in [
+        ("0.7 g", (0, [179, 179, 179, 255])),
+        ("/Faint gs", (0, [0, 0, 0, 77])),
+        ("1 Tr 3 w 1 1 0 RG", (1, [255, 255, 0, 255])),
+    ] {
+        let o = date_with_shadow(below, "", "0 g");
+        let before = o.boxed("1 Dec");
+        assert_eq!(before.styles.len(), 1);
+        let wanted = |above| vec![(wanted.0, Some(wanted.1)), (0, Some(above))];
+        // Some letters have to move, others are new.
+        let mut b = before.clone();
+        change(&o.f, &mut b, "1", "12");
+        let saved = check(&o, &before, &b).unwrap();
+        for text in ["1", "2", "D", "r"] {
+            assert_eq!(looks(&saved, text)[..2], wanted(black), "{below} {text}");
+        }
+        // A new color is for the letters, not for what's around them, even if both were the same in between.
+        for color in [[179; 3], [255, 0, 0]] {
+            b.restyle(0..b.chars.len(), |s| s.set_color(Color::Rgb(color)));
+        }
+        let saved = check(&o, &before, &b).unwrap();
+        for text in ["1", "2", "D"] {
+            assert_eq!(looks(&saved, text), wanted([255, 0, 0, 255]), "{below} {text}");
+        }
+    }
+    // Unless that only makes them bolder.
+    let shades = "/Pattern cs /Shades scn";
+    for (below, above) in [("0 g", "0 g"), ("1 Tr 0.5 w 0 G", "0 g"), (shades, shades)] {
+        let o = date_with_shadow(below, "", above);
+        let before = o.boxed("1 Dec");
+        let mut b = before.clone();
+        for color in [[0, 0, 255], [255, 0, 0]] {
+            b.restyle(0..10, |s| s.set_color(Color::Rgb(color)));
+        }
+        let saved = check(&o, &before, &b).unwrap();
+        assert_eq!(looks(&saved, "D"), [(0, Some([255, 0, 0, 255])); 2], "{below}");
+    }
+}
+
+#[test]
+fn different_shadows_in_one_line() {
+    let line = |x: f64, y: f64, color: &str, text: &str| format!("{color} rg BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n");
+    let both = |x: f64, color: &str, text: &str| line(x + 0.8, 99.2, color, text) + &line(x, 100.0, "0 0 0", text);
+    let o = page(&(both(50.0, "1 0.5 0", "Gate 3") + &both(88.0, "0 0.5 1", "Seat 4")));
+    let before = o.boxed("Gate 3");
+    assert_eq!((before.text().as_str(), before.styles.len()), ("Gate 3 Seat 4", 2));
+    let mut b = before.clone();
+    change(&o.f, &mut b, "3", "35");
+    change(&o.f, &mut b, "4", "46");
+    b.restyle(0..b.chars.len(), |s| {
+        s.set_size(24.0);
+        s.set_color(Color::Rgb([200, 0, 0]));
+    });
+    let saved = check(&o, &before, &b).unwrap();
+    let shadow = |text: &str| looks(&saved, text)[0].1.unwrap();
+    assert_eq!(["5", "6", "G", "S"].map(|text| shadow(text)[0]), [255, 0, 255, 0]);
+    // Its distance grows with the letters.
+    let t = saved.page_text(0);
+    let places: Vec<_> = t.letters.iter().filter(|l| l.text == "5").map(|l| l.origin()).collect();
+    assert!((places[0] - places[1] - Vec2::new(1.6, -1.6)).hypot() < 0.01, "{places:?}");
+}
+
+#[test]
+fn shadows_stay_below_their_letters() {
+    let is_below = |saved: &Source, text: &str| {
+        let colors: Vec<u8> = looks(saved, text).into_iter().map(|look| look.1.unwrap()[0]).collect();
+        assert_eq!(colors, [179, 0], "{text}");
+    };
+    // Something that comes between the two would cover the new part of the shadow.
+    let o = date_with_shadow("0.7 g", "0.9 g 116 90 80 30 re f\n", "0 g");
+    let before = o.boxed("1 Dec");
+    let mut b = before.clone();
+    change(&o.f, &mut b, "December", "December, 6 h");
+    let saved = check(&o, &before, &b).unwrap();
+    is_below(&saved, "6");
+    is_below(&saved, "h");
+    let mut d = Document::default();
+    d.insert(0, &saved);
+    let picture = draw(&d.pages[0], 4.0, None).unwrap();
+    // Both are visible around the "6".
+    let left = 4.0 * find(&saved.page_text(0), "6").0;
+    let around = (0..35).flat_map(|x| (0..45).map(move |y| (left + f64::from(x), 360.0 + f64::from(y))));
+    let colors: HashSet<[u8; 3]> = around.map(|(x, y)| pixel(&picture, x, y)).collect();
+
+    assert!(colors.contains(&[179; 3]) && colors.contains(&[0; 3]), "{colors:?}");
+
+    // A word in the shadow's color comes later than the text.
+    let line = |x: f64, y: f64, gray: f64, text: &str| format!("{gray} g BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n");
+    let date = line(50.8, 99.2, 0.7, "1 December at the") + &line(50.0, 100.0, 0.0, "1 December at the");
+    let next = line(50.0, 86.0, 0.0, "gate in Terminal") + &line(138.0, 86.0, 0.7, "A");
+    let o = page(&(date + &next));
+    let before = o.boxed("1 Dec");
+    assert_eq!(before.text(), "1 December at the gate in Terminal A");
+    let mut b = before.clone();
+    change(&o.f, &mut b, "1", "2");
+    is_below(&check(&o, &before, &b).unwrap(), "2");
 }
 
 #[test]

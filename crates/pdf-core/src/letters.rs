@@ -290,6 +290,13 @@ impl Letter {
     pub(crate) fn on_page(&self) -> Rect {
         around(&corners(self.area(), self.matrix))
     }
+
+    /// Whether something in this area of the page covers its middle, where the ink is.
+    pub(crate) fn is_below(&self, area: Rect) -> bool {
+        let middle = Rect::new(0.2 * self.advance, 0.1, 0.8 * self.advance, 0.4);
+        let middle = around(&corners(middle, self.matrix));
+        area.x0 <= middle.x0 && area.y0 <= middle.y0 && area.x1 >= middle.x1 && area.y1 >= middle.y1
+    }
 }
 
 impl Shape {

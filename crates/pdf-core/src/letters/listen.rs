@@ -1,6 +1,6 @@
 //! Compares my list of letters with what the drawing engine really draws.
 
-use super::{Above, Letter, PageText, Paint as Effect, Show, StreamKind, around, corners, is_upright, walk::Glyph};
+use super::{Above, PageText, Paint as Effect, Show, StreamKind, around, corners, is_upright, walk::Glyph};
 use crate::{blocks::is_blank, draw::interpreter_settings};
 use hayro::{
     hayro_interpret::{
@@ -94,7 +94,7 @@ fn matches(text: &mut PageText, glyphs: &[Glyph], heard: &Listener, page: Rect) 
                 && letter.matrix.is_finite()
                 && inside(page)
                 && state.clip.is_none_or(|c| inside(c.bounds))
-                && !covers.iter().any(|c| c.hides(letter));
+                && !covers.iter().any(|c| letter.is_below(c.area));
             letter.color = run.color;
         }
     }
@@ -155,15 +155,6 @@ fn same_place(a: Affine, b: Affine) -> bool {
     let far = a[4].abs().max(a[5].abs()) * 1e-6;
     (0..4).all(|i| near(a[i], b[i], CLOSE / 1000.0 + a[i].abs() * 1e-5))
         && (4..6).all(|i| near(a[i], b[i], CLOSE + far))
-}
-
-impl Cover {
-    /// It covers the middle of the letter, where the ink is.
-    fn hides(&self, letter: &Letter) -> bool {
-        let middle = Rect::new(0.2 * letter.advance, 0.1, 0.8 * letter.advance, 0.4);
-        let middle = around(&corners(middle, letter.matrix));
-        self.area.x0 <= middle.x0 && self.area.y0 <= middle.y0 && self.area.x1 >= middle.x1 && self.area.y1 >= middle.y1
-    }
 }
 
 impl Listener {

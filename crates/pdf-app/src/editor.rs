@@ -498,7 +498,7 @@ impl TextEditor {
 
     pub fn set_color(&mut self, color: [u8; 3], cx: &mut Context<Self>) {
         self.change_look(cx, |b, _, range| {
-            b.restyle(range, |s| s.color = Color::Rgb(color));
+            b.restyle(range, |s| s.set_color(Color::Rgb(color)));
             vec![]
         });
     }

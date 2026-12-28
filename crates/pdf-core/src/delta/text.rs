@@ -6,14 +6,14 @@ use super::{
     write::{Line, matrix, number, write, write_matrix},
 };
 use crate::{
-    Color, FontUse, Setting, State, StreamKind, TextBox,
+    Color, FontUse, Letter, Setting, State, StreamKind, Style, TextBox,
     blocks::is_blank,
     fonts::embed::Embedded,
     layout::{Line as TextLine, Measure, layout},
     letters::{around, corners},
     marks::follow,
 };
-use hayro::vello_cpu::kurbo::{Affine, Point, Rect};
+use hayro::vello_cpu::kurbo::{Affine, Point, Rect, Vec2};
 use lopdf::{Object, Stream, dictionary};
 use std::collections::HashSet;
 
@@ -28,6 +28,35 @@ struct Piece {
     /// Where it goes, in the box.
     at: Point,
     blank: bool,
+}
+
+/// Where new text goes.
+#[derive(Clone, Copy)]
+struct Place {
+    /// It's painted like this piece of text in the file, and right after it.
+    show: Option<usize>,
+    /// Unless something would cover it there.
+    is_on_top: bool,
+}
+
+/// Letters of one line that are painted in the same colours.
+struct Part<'a> {
+    b: &'a TextBox,
+    pieces: &'a [Piece],
+    /// Which one of their layers this is.
+    layer: usize,
+}
+
+/// What's painted for each letter, from the bottom to the top: the colour, and where that is. Only letters with a
+/// shadow have more than one of these.
+fn layers(style: &Style) -> Vec<(Color, Vec<Vec2>)> {
+    let copies = style.copies.iter().map(|copy| (copy.color, copy.away));
+    let all: Vec<(Color, Vec2)> = copies.chain([(style.color, Vec2::ZERO)]).collect();
+    all.chunk_by(|a, b| a.0 == b.0).map(|same| (same[0].0, same.iter().map(|one| one.1).collect())).collect()
+}
+
+fn colors(style: &Style) -> Vec<Color> {
+    layers(style).into_iter().map(|layer| layer.0).collect()
 }
 
 impl<'a> Changes<'a> {
@@ -57,24 +86,27 @@ impl<'a> Changes<'a> {
         self.removed.extend(gone);
         self.texts.push(b);
 
-        let old: Vec<(usize, Rect)> =
-            letters.iter().map(|&id| &self.t.letters[id]).map(|l| (l.show, l.on_page())).collect();
+        let old: Vec<&Letter> = letters.iter().filter(|id| !blank(id)).map(|&id| &self.t.letters[id]).collect();
         let new: Vec<Rect> = pieces.iter().filter_map(|line| area(b, line)).collect();
-        // For each colour, where its letters go, and whether that has to be on top of everything else.
-        let mut places: Vec<(Color, Option<usize>, bool)> = vec![];
-        for color in pieces.iter().flatten().map(|piece| b.styles[piece.style].color) {
-            if places.iter().all(|place| place.0 != color) {
-                let show = self.last_show(letters, color);
-                places.push((color, show, !show.is_some_and(|show| self.can_go_after(show, &old, &new))));
+        let colors: Vec<Vec<Color>> = b.styles.iter().map(colors).collect();
+        // For each kind of letters, where their layers go.
+        let mut places: Vec<(&[Color], Vec<Place>)> = vec![];
+        for colors in pieces.iter().flatten().map(|piece| &colors[piece.style]) {
+            if places.iter().all(|place| place.0 != colors) {
+                places.push((colors, self.places(colors, letters, &old, &new)));
             }
         }
-        let on_top = !stays && places.iter().all(|place| place.2);
+        let on_top = !stays && places.iter().all(|(_, all)| all.last().is_some_and(|place| place.is_on_top));
         self.marks(b, &marks, false, on_top);
-        for part in pieces.iter().flat_map(|l| l.chunk_by(|x, y| b.styles[x.style].color == b.styles[y.style].color)) {
-            let color = b.styles[part[0].style].color;
-            match places.iter().find(|place| place.0 == color) {
-                Some((_, Some(show), false)) => self.write_after(*show, b, part),
-                place => self.write_on_top(place.and_then(|place| place.1), b, part, &new),
+        for pieces in pieces.iter().flat_map(|line| line.chunk_by(|x, y| colors[x.style] == colors[y.style])) {
+            let colors = &colors[pieces[0].style];
+            let places = places.iter().find(|place| place.0 == colors).map_or(&[][..], |place| &place.1);
+            for (layer, place) in places.iter().enumerate() {
+                let part = Part { b, pieces, layer };
+                match place.show {
+                    Some(show) if !place.is_on_top => self.write_after(show, &part, colors[layer]),
+                    show => self.write_on_top(show, &part, colors[layer], &new),
+                }
             }
         }
         self.marks(b, &marks, true, on_top);
@@ -119,9 +151,29 @@ impl<'a> Changes<'a> {
         self.installed.iter_mut().find(|f| f.0 == face)?.2.code(text)
     }
 
-    /// The last instruction for this box that paints in the same way.
-    fn last_show(&self, letters: &[usize], color: Color) -> Option<usize> {
+    /// Where new letters go whose layers have these colours.
+    fn places(&self, colors: &[Color], letters: &[usize], old: &[&Letter], new: &[Rect]) -> Vec<Place> {
+        let mut places: Vec<Place> = vec![];
+        for &color in colors.iter().rev() {
+            let above = places.last().and_then(|place| place.show);
+            let show = self.last_show(letters, color, above);
+            let is_on_top = !show.is_some_and(|show| self.can_go_after(show, old, new));
+            places.push(Place { show, is_on_top });
+        }
+        places.reverse();
+        // A shadow must not cover its letters.
+        let mut is_on_top = false;
+        for place in &mut places {
+            is_on_top |= place.is_on_top;
+            place.is_on_top = is_on_top;
+        }
+        places
+    }
+
+    /// The last instruction for this box that paints in the same way, and comes before what's `above`.
+    fn last_show(&self, letters: &[usize], color: Color, above: Option<usize>) -> Option<usize> {
         let shows = letters.iter().map(|&id| self.t.letters[id].show);
+        let shows = shows.filter(|&show| above.is_none_or(|above| show < above));
         match color {
             Color::File { show, .. } => shows.filter(|&other| self.t.same_paint(show, other)).max().or(Some(show)),
             Color::Rgb(_) => shows.max(),
@@ -129,26 +181,26 @@ impl<'a> Changes<'a> {
     }
 
     /// Whether new text right after an instruction would be visible.
-    fn can_go_after(&self, show: usize, old: &[(usize, Rect)], new: &[Rect]) -> bool {
+    fn can_go_after(&self, show: usize, old: &[&Letter], new: &[Rect]) -> bool {
         let page = self.t.area;
         let new = || new.iter().map(|r| r.intersect(page)).filter(|r| r.area() > 0.0);
         let overlaps = |a: &Rect, b: &Rect| a.intersect(*b).area() > 0.0;
         let clip = |show: usize| self.t.shows[show].state.clip;
         // The letters that were there could be seen. Those in another clip say nothing about this one.
-        let was = old.iter().filter(|o| clip(o.0) == clip(show)).map(|o| o.1);
+        let was = old.iter().filter(|letter| clip(letter.show) == clip(show)).map(|letter| letter.on_page());
         let was = was.reduce(|a, b| a.union(b)).unwrap_or_default();
         let is_inside = clip(show).is_none_or(|clip| {
             let room = if clip.exact { clip.bounds.union(was) } else { was };
             let room = room.inflate(0.01, 0.01);
             new().all(|r| room.contains(r.origin()) && room.contains(Point::new(r.x1, r.y1)))
         });
-        // Something that was painted over the old text didn't hide it, so it won't hide the new text either.
-        let is_clear = |after: usize, area: &Rect| old.iter().any(|o| o.0 < after && overlaps(area, &o.1));
+        // What didn't hide an old letter below it won't hide the new text either.
+        let is_clear = |after, area| old.iter().any(|letter| letter.show < after && letter.is_below(area));
         let later = self.t.painted.iter().filter(|p| p.0 > show && new().any(|r| overlaps(&p.1, &r)));
-        is_inside && later.into_iter().all(|(after, area)| is_clear(*after, area))
+        is_inside && later.into_iter().all(|&(after, area)| is_clear(after, area))
     }
 
-    fn write_after(&mut self, show: usize, b: &TextBox, part: &[Piece]) {
+    fn write_after(&mut self, show: usize, part: &Part<'_>, color: Color) {
         let show = &self.t.shows[show];
         let state = &show.state;
         let mut out = b"q\n".to_vec();
@@ -158,9 +210,9 @@ impl<'a> Changes<'a> {
                 write(&mut out, operator, vec![number(usual)]);
             }
         }
-        write_color(&mut out, b.styles[part[0].style].color, state.mode);
+        write_color(&mut out, color, state.mode);
         let mut names = self.take_names(show.stream);
-        self.write_text(&mut out, &mut names, state.ctm, b, part);
+        self.write_text(&mut out, &mut names, state.ctm, part);
         out.extend(b"Q\n");
         let changed = self.changed(show.stream);
         changed.names = names;
@@ -168,7 +220,7 @@ impl<'a> Changes<'a> {
     }
 
     /// Writes text above everything else on the page, but painted like some other text there.
-    fn write_on_top(&mut self, like: Option<usize>, b: &TextBox, part: &[Piece], areas: &[Rect]) {
+    fn write_on_top(&mut self, like: Option<usize>, part: &Part<'_>, color: Color, areas: &[Rect]) {
         let show = like.map(|show| &self.t.shows[show]);
         let stream = show.map_or(0, |show| show.stream);
         let mut names = self.names_on_top(stream);
@@ -177,11 +229,11 @@ impl<'a> Changes<'a> {
         if mode != 0 {
             write(&mut out, "Tr", vec![i64::from(mode).into()]);
         }
-        write_color(&mut out, b.styles[part[0].style].color, mode);
+        write_color(&mut out, color, mode);
         let ctm = show.map_or(Affine::IDENTITY, |show| show.state.ctm);
-        self.write_text(&mut out, &mut names, ctm, b, part);
+        self.write_text(&mut out, &mut names, ctm, part);
         self.uncover(areas, false);
-        let room = b.usual_size.max(1.0);
+        let room = part.b.usual_size.max(1.0);
         let all = areas.iter().copied().reduce(|a, b| a.union(b)).unwrap_or_default().inflate(room, room);
         self.put_on_top(stream, show.map(|show| show.op), show.map(|show| &show.state), all, names, out);
     }
@@ -272,17 +324,18 @@ impl<'a> Changes<'a> {
     }
 
     /// Writes letters where `ctm` is the way from the instructions' own space to the page.
-    fn write_text(&mut self, out: &mut Vec<u8>, names: &mut Names, ctm: Affine, b: &TextBox, part: &[Piece]) {
+    fn write_text(&mut self, out: &mut Vec<u8>, names: &mut Names, ctm: Affine, part: &Part<'_>) {
+        let b = part.b;
         write(out, "BT", vec![]);
         let mut current = None;
         let goes_on = |x: &Piece, y: &Piece| x.style == y.style && x.font == y.font && x.at.y == y.at.y;
-        for run in part.chunk_by(goes_on) {
+        for run in part.pieces.chunk_by(goes_on) {
             let style = &b.styles[run[0].style];
             let em = style.size * style.stretch;
             let Some(font) = self.font(names, run[0].font) else { continue };
-            // The copies come first, so that they're below.
-            for copy in style.copies.iter().copied().chain([Default::default()]) {
-                let start = run[0].at + copy;
+            let layer = layers(style).into_iter().nth(part.layer);
+            for away in layer.into_iter().flat_map(|layer| layer.1) {
+                let start = run[0].at + away;
                 let letter =
                     Affine::new([em, 0.0, style.slant * style.size, -style.size, start.x, start.y - style.rise]);
                 let letter = ctm.inverse() * b.frame * letter;

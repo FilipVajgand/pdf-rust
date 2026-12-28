@@ -49,4 +49,4 @@ pub use save::{SaveError, SaveOptions, is_password, save, sizes, to_bytes, to_by
 pub use shrink::Shrink;
 pub use signature::off_paper;
 pub use source::{OpenError, Source};
-pub use textbox::{Char, Color, FontUse, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};
+pub use textbox::{Char, Color, FontUse, LetterCopy, Origin, OriginLine, Style, TextBox, UNREADABLE, Was};
