@@ -149,6 +149,7 @@ impl Workspace {
         let row = |(n, signature): (usize, Signature)| {
             let trash = Icon::default().path("icons/trash.svg");
             let delete = Button::new(("forget", n)).ghost().small().icon(trash).tooltip("Delete");
+            let id = signature.id;
             let picture = div()
                 .id(("signature", n))
                 .p_2()
@@ -172,7 +173,7 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .child(picture)
-                .child(delete.on_click(cx.listener(move |w, _, window, cx| w.forget_signature(n, window, cx))))
+                .child(delete.on_click(cx.listener(move |w, _, window, cx| w.forget_signature(id, window, cx))))
         };
         let new = Button::new("new-signature").ghost().small().icon(IconName::Plus).label("New signature…");
         div().flex().flex_col().gap(px(6.)).children(known.into_iter().enumerate().map(row).collect::<Vec<_>>()).child(
@@ -194,13 +195,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn forget_signature(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn forget_signature(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let answers = [PromptButton::ok("Delete"), PromptButton::cancel("Cancel")];
             let detail = "PDFs that have it on a page keep it.";
             if ask(PromptLevel::Warning, "Delete this signature?", detail, &answers, cx).await == Some(0) {
                 let _ = this.update(cx, |w, cx| {
-                    signatures::forget(n, cx);
+                    signatures::forget(id, cx);
                     w.is_signing &= !signatures::all(cx).is_empty();
                     cx.notify();
                 });

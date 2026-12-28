@@ -219,6 +219,60 @@ fn undo_with_an_empty_box_takes_the_last_change_back() {
 }
 
 /// A folder for what the app remembers, with nothing in it.
+/// Bringing back a box moves the later ones to other places in the list of changes.
+#[test]
+fn undo_leaves_the_caret_in_its_box() {
+    let mut s = Screen::new(&[page("")]);
+    let middle = s.page(0).center();
+    for (y, text) in [(-80., "One"), (0., "Two"), (80., "Three")] {
+        s.keys("t");
+        s.click(middle + by(0., y));
+        s.type_text(text);
+        s.keys("escape escape");
+    }
+    // Clicked and deleted.
+    s.click(middle + by(5., -80.));
+    s.keys("escape backspace");
+    assert_eq!(texts(&mut s), ["Two", "Three"]);
+    s.click(middle + by(5., 0.));
+    s.keys("end");
+    s.type_text("!");
+    s.keys("cmd-z cmd-z");
+    assert_eq!(texts(&mut s), ["One", "Two", "Three"]);
+    s.type_text("?");
+    assert_eq!(texts(&mut s), ["One", "Two?", "Three"]);
+    s.keys("cmd-z cmd-shift-z cmd-z");
+    // The other way round: it's gone again.
+    s.keys("cmd-shift-z");
+    assert_eq!(texts(&mut s), ["One", "Two?", "Three"]);
+    s.type_text("?");
+    assert_eq!(texts(&mut s), ["One", "Two??", "Three"]);
+}
+
+/// When the box itself goes away, nothing is edited any more, whatever is in its place then.
+#[test]
+fn undo_closes_a_box_that_goes_away() {
+    let mut s = Screen::new(&[page("")]);
+    let middle = s.page(0).center();
+    s.keys("t");
+    s.click(middle);
+    s.type_text("One");
+    s.keys("escape escape t");
+    s.click(middle + by(0., 80.));
+    s.type_text("Two");
+    s.keys("cmd-z");
+    assert_eq!((texts(&mut s), s.is_editing()), (vec!["One".to_owned()], false));
+    // The same when it's deleted again, and the next one moves up.
+    s.keys("cmd-shift-z");
+    s.click(middle + by(5., 0.));
+    s.keys("escape backspace cmd-z");
+    s.click(middle + by(5., 0.));
+    s.keys("end");
+    assert_eq!((texts(&mut s), s.is_editing()), (vec!["One".to_owned(), "Two".to_owned()], true));
+    s.keys("cmd-shift-z");
+    assert_eq!((texts(&mut s), s.is_editing()), (vec!["Two".to_owned()], false));
+}
+
 fn empty_folder() -> PathBuf {
     let folder = file("x", &[]).parent().unwrap().join("kept");
     let _ = std::fs::remove_dir_all(&folder);

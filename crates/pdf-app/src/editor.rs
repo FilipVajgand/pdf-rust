@@ -308,18 +308,21 @@ impl TextEditor {
         if Arc::ptr_eq(&page, &self.seen) {
             return;
         }
-        let is_mine = |(slot, edit): &(usize, &Arc<Edit>)| {
-            let Edit::Text(b) = &***edit else { return false };
-            match (&b.from, &self.text.from) {
-                (Some(a), Some(b)) => a.letters == b.letters,
-                (None, None) => Some(*slot) == self.slot,
-                _ => false,
-            }
+        let (before, edits) = (self.seen.edits(), page.edits());
+        let text_at = |slot: usize| match edits.get(slot).map(|edit| &**edit) {
+            Some(Edit::Text(b)) => Some((Some(slot), b.clone())),
+            _ => None,
         };
-        let mine = page.edits().iter().enumerate().find(is_mine).and_then(|(slot, edit)| match &**edit {
-            Edit::Text(b) => Some((Some(slot), b.clone())),
-            Edit::Item(_) => None,
-        });
+        let mine = if let Some(from) = &self.text.from {
+            let is_mine = |b: &TextBox| b.from.as_ref().is_some_and(|other| other.letters == from.letters);
+            (0..edits.len()).filter_map(text_at).find(|(_, b)| is_mine(b))
+        } else {
+            // Undo can move it to another slot. If it's changed instead, there's something new in the same one.
+            let last = self.slot.and_then(|slot| before.get(slot));
+            let moved = last.and_then(|last| edits.iter().position(|edit| Arc::ptr_eq(edit, last)));
+            let is_new = |slot: &usize| before.iter().all(|old| edits.get(*slot).is_none_or(|e| !Arc::ptr_eq(old, e)));
+            moved.or(self.slot.filter(is_new)).and_then(text_at)
+        };
         let now = mine.or_else(|| Some((None, (*page.original_box(&self.text)?).clone())));
         let Some((slot, text)) = now else { return cx.emit(EditorEvent::Close) };
         let is_same = text == self.text;

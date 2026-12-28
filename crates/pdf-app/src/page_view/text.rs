@@ -281,6 +281,10 @@ impl PageView {
     }
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.first_mouse && self.tool != Tool::EditText {
+            // It only brought the window to the front. That shouldn't leave a dot.
+            return;
+        }
         let at = event.position;
         let page = self.spot_at(at, cx).map(|spot| spot.page);
         let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());

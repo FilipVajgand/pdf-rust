@@ -204,6 +204,30 @@ fn a_scan_can_be_marked() {
     assert!(s.told().is_empty(), "{:?}", s.told());
 }
 
+/// That click only brings the window to the front.
+#[test]
+fn the_first_click_on_a_window_leaves_no_mark() {
+    for (key, tool) in [("d", Tool::Draw), ("h", Tool::Highlight), ("t", Tool::AddText)] {
+        let mut s = with_line();
+        s.keys(key);
+        let (from, to) = ends(&mut s, "1 December");
+        let button = MouseButton::Left;
+        s.send(MouseDownEvent { button, position: from, modifiers: NONE, click_count: 1, first_mouse: true });
+        s.move_to(to, Some(button));
+        s.release(to, NONE, 1);
+        assert_eq!((s.items(0).len(), s.is_editing()), (0, false), "{key}");
+        // The next one counts.
+        assert_eq!(s.view(|v, _| v.tool()), tool);
+        s.drag(from, to);
+        assert!(s.items(0).len() == 1 || s.is_editing(), "{key}");
+    }
+    // Text can be clicked right away, as in other programs.
+    let mut s = with_line();
+    let (position, _) = ends(&mut s, "December");
+    s.send(MouseDownEvent { button: MouseButton::Left, position, modifiers: NONE, click_count: 1, first_mouse: true });
+    assert!(s.is_editing());
+}
+
 #[test]
 fn text_on_a_turned_page_can_be_marked() {
     let mut s = with_line();

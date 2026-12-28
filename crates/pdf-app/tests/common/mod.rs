@@ -367,6 +367,15 @@ impl Screen {
         self.settle();
     }
 
+    /// Leaves a question open, so that another window can ask something.
+    pub fn set_aside(&mut self) -> Entity<Question> {
+        self.cx.update(|cx| cx.global_mut::<Asked>().now.take()).expect("there is a question")
+    }
+
+    pub fn come_back_to(&mut self, question: Entity<Question>) {
+        self.cx.update(|cx| cx.global_mut::<Asked>().now = Some(question));
+    }
+
     /// Answers without waiting for what comes next.
     pub fn reply(&mut self, answer: &str) {
         self.cx.update(|cx| {

@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// How large a signature starts out on a page, in points.
@@ -20,6 +23,8 @@ pub const IN_LIST: Size<f32> = Size { width: 180., height: 56. };
 
 #[derive(Clone)]
 pub struct Signature {
+    /// Stays the same while the app is running.
+    pub id: usize,
     pub item: Item,
     /// What it looks like in the list.
     pub preview: Option<Arc<RenderImage>>,
@@ -52,10 +57,11 @@ impl Drawing {
 
 impl Signature {
     fn new(item: Item, file: Option<PathBuf>) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let room = kurbo::Size::new(IN_LIST.width as f64, IN_LIST.height as f64);
         // Twice as many pixels, for sharp displays.
         let preview = draw_item(&item, Affine::scale(fit(&item, room)), 2.).ok().and_then(to_image);
-        Self { item, preview, file }
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), item, preview, file }
     }
 
     /// How many points one of its units is on a page, to begin with.
@@ -128,9 +134,9 @@ fn keep(item: Item, kind: &str, data: &[u8], cx: &mut App) -> Signature {
 }
 
 /// Forgets one for good.
-pub fn forget(n: usize, cx: &mut App) {
+pub fn forget(id: usize, cx: &mut App) {
     let known = all(cx);
-    if n < known.len()
+    if let Some(n) = known.iter().position(|signature| signature.id == id)
         && let Some(file) = known.remove(n).file
     {
         let _ = fs::remove_file(file);

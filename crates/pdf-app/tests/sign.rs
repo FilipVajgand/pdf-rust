@@ -270,6 +270,31 @@ fn several_signatures() {
     assert_eq!(files(&folder), ["2.png", "3.json"]);
 }
 
+/// Deleting can't be undone, so it has to be the one that the question was about.
+#[test]
+fn a_signature_is_deleted_only_once() {
+    let folder = empty_folder();
+    std::fs::create_dir_all(folder.join("signatures")).unwrap();
+    for (name, color) in [("1.png", RED), ("2.png", BLUE), ("3.png", RED)] {
+        std::fs::copy(picture(name, 40, 20, color), folder.join("signatures").join(name)).unwrap();
+    }
+    let mut s = started("", &folder);
+    let first = s.here();
+    sign(&mut s);
+    s.click(trash(0));
+    let question = s.set_aside();
+    // Meanwhile in another window.
+    s.open_window(page(""));
+    sign(&mut s);
+    s.click(trash(0));
+    s.answer("Delete");
+    assert_eq!(files(&folder), ["2.png", "3.png"]);
+    s.go_to(&first);
+    s.come_back_to(question);
+    s.answer("Delete");
+    assert_eq!(files(&folder), ["2.png", "3.png"]);
+}
+
 #[test]
 fn damaged_files_are_skipped() {
     let folder = empty_folder();
