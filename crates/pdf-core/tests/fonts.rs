@@ -325,7 +325,7 @@ fn character_nobody_has_is_refused() {
     assert_eq!(end, 4);
     assert!(b.text().starts_with("abc Signed"), "{}", b.text());
     let refused = swaps.iter().find(|s| s.to.is_none()).unwrap();
-    assert_eq!(refused.to_string(), "No font on this Mac has “\u{378}”.");
+    assert_eq!(refused.to_string(), "No font on this Mac can write “\u{378}” in a PDF.");
 }
 
 /// Emoji are colored pictures, which PDF fonts can't have. They'd be invisible.
@@ -344,6 +344,36 @@ fn characters_without_an_outline_are_refused() {
     let emoji = installed().by_name("AppleColorEmoji", false, false).unwrap();
     assert!(!f.can_write(FontUse::Installed(emoji), "😀"));
     assert!(f.can_write(FontUse::Installed(emoji), "1"));
+}
+
+/// Hebrew and Arabic run from right to left, and the letters of many other scripts join up or change places. They'd
+/// come out wrong.
+#[test]
+fn scripts_that_cannot_be_written_are_refused() {
+    let f = sample("chrome-letter.pdf");
+    for (typed, refused, kept) in [
+        ("שלום", "שלום", ""),
+        ("a سلام b", "سلام", "a  b"),
+        ("नमस्ते", "नमस्ते", ""),
+        ("สวัสดี", "สวัสดี", ""),
+        // Numbers copied from a chat often have marks around them that say where they run.
+        ("\u{202A}+49 30\u{202C}\u{200E}\u{2066}1\u{2069}\u{61C}", "", "+49 301"),
+    ] {
+        let mut b = boxed(f.text(), "Signed on 1");
+        let (_, swaps) = f.type_in(&mut b, 0..0, typed, None);
+        assert_eq!(b.text().split("Signed").next(), Some(kept));
+        let told: Vec<String> = swaps.iter().filter(|s| s.to.is_none()).map(Swap::to_string).collect();
+        let wanted =
+            (!refused.is_empty()).then(|| format!("“{refused}” is in a script that this app can't write yet."));
+        assert_eq!(told, Vec::from_iter(wanted));
+    }
+    // Both reasons at once.
+    let mut b = boxed(f.text(), "Signed on 1");
+    let told: Vec<String> = f.type_in(&mut b, 0..0, "ש😀", None).1.iter().map(Swap::to_string).collect();
+    assert_eq!(
+        told,
+        ["“ש” is in a script that this app can't write yet.", "No font on this Mac can write “😀” in a PDF."]
+    );
 }
 
 #[test]

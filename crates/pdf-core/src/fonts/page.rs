@@ -9,7 +9,7 @@ use crate::{
     PageText, Source,
     draw::guarded,
     layout::Measure,
-    letters::codes,
+    letters::{codes, is_simple},
     textbox::{FontUse, Style, TextBox, UNREADABLE, clean, is_wide},
 };
 use std::{collections::HashMap, fmt, ops::Range, sync::Arc};
@@ -38,14 +38,20 @@ pub struct Swap {
     pub from: String,
     /// It's one that's in the PDF.
     pub in_file: bool,
-    /// The font of the word now. `None` if no font has the character, so it was left out.
+    /// The font of the word now. `None` if nothing can write the character, so it was left out.
     pub to: Option<String>,
 }
 
 impl fmt::Display for Swap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { missing, from, in_file, to } = self;
-        let Some(to) = to else { return write!(f, "No font on this Mac has “{missing}”.") };
+        let Some(to) = to else {
+            return if missing.chars().all(is_simple) {
+                write!(f, "No font on this Mac can write “{missing}” in a PDF.")
+            } else {
+                write!(f, "“{missing}” is in a script that this app can't write yet.")
+            };
+        };
         let from_here = if *in_file { "this PDF's " } else { "" };
         let to_here = if to == from { format!("the {to} on this Mac") } else { to.clone() };
         write!(f, "“{missing}” isn't in {from_here}{from}, so that word uses {to_here}.")
@@ -84,15 +90,21 @@ impl PageFonts {
         style: Option<Style>,
     ) -> (usize, Vec<Swap>) {
         let font = style.as_ref().map_or_else(|| b.font_at(&range), |s| s.font);
-        let (mut known, mut refused) = (String::new(), String::new());
+        let (mut known, mut other_scripts, mut missing) = (String::new(), String::new(), String::new());
         for c in clean(text).graphemes(true) {
-            let fine = is_gap(c) || self.can_write(font, c) || self.closest(font, &[c]).is_some();
-            if fine { &mut known } else { &mut refused }.push_str(c);
+            let part = if !c.chars().all(is_simple) {
+                &mut other_scripts
+            } else if is_gap(c) || self.can_write(font, c) || self.closest(font, &[c]).is_some() {
+                &mut known
+            } else {
+                &mut missing
+            };
+            part.push_str(c);
         }
         let end = b.replace(range, &known, style);
         let mut swaps = self.settle(b);
-        if !refused.is_empty() {
-            swaps.push(Swap { missing: refused, from: self.name(font), in_file: is_in_file(font), to: None });
+        for missing in [other_scripts, missing].into_iter().filter(|refused| !refused.is_empty()) {
+            swaps.push(Swap { missing, from: self.name(font), in_file: is_in_file(font), to: None });
         }
         (end, swaps)
     }

@@ -630,7 +630,7 @@ fn letters_that_no_font_has() {
     // Whoever types it again wants to know why again.
     for n in 1..3 {
         s.type_text("\u{378}");
-        assert_eq!(s.told(), vec!["No font on this Mac has “\u{378}”."; n]);
+        assert_eq!(s.told(), vec!["No font on this Mac can write “\u{378}” in a PDF."; n]);
     }
     assert_eq!(s.lines(0), ["Gate 14"]);
 }

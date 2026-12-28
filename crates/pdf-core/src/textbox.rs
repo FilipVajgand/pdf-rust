@@ -582,6 +582,8 @@ pub(crate) fn clean(text: &str) -> String {
         '\n' | '\r' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
         c if c.is_whitespace() => Some(' '),
         '\u{AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}' => None,
+        // These say which way text runs.
+        '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => None,
         c => Some(c).filter(|c| !c.is_control()),
     };
     text.nfc().filter_map(simple).collect()

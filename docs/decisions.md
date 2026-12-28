@@ -118,9 +118,10 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Page labels (i, ii, 1, 2), the opening view and XMP metadata aren't kept when saving.
 - Fonts with adjustable weight only offer their normal one.
 - Only PNG and JPEG pictures can be added.
+- Text in scripts whose letters join up, change places or run from right to left, such as Arabic, Hebrew, Thai and those of India, can't be changed or typed. Emoji can't be typed either, because PDF fonts have no colored pictures. The app says so.
 - A highlight doesn't follow when the text below it changes, until the file is saved and opened again. Highlights from other programs that cover several lines never follow.
 
-- Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with Arabic, Hebrew or Indian letters. Other programs still draw them.
+- Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with those scripts. Other programs still draw them.
 - Nothing says that a file was damaged. Parts that nothing could recover are missing.
 - The coloured frames LaTeX puts around links aren't drawn. A link goes, together with its frame, when its target page isn't in the document any more.
 - On two of 72 real pages, a typed letter takes longer than 1/30 s to show.
