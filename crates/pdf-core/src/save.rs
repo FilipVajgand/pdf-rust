@@ -1,6 +1,7 @@
 //! Writing the document to a new file.
 
 mod copy;
+mod file;
 mod forms;
 mod layers;
 mod names;
@@ -13,15 +14,15 @@ use crate::{
     shrink::shrink,
 };
 use copy::{Copier, Scope};
+pub use file::write_file;
 use lopdf::{
     Dictionary, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat, dictionary,
     encryption::crypt_filters::{Aes256CryptFilter, CryptFilter},
 };
 use std::{
     collections::BTreeMap,
-    fmt, fs,
+    fmt,
     hash::{BuildHasher, Hasher, RandomState},
-    io::Write,
     path::Path,
     sync::Arc,
 };
@@ -201,26 +202,6 @@ fn build(document: &Document) -> Result<lopdf::Document, SaveError> {
 /// Saves to `path`. The file there is only replaced once the new one is completely written.
 pub fn save(document: &Document, path: &Path) -> Result<(), SaveError> {
     write_file(path, &to_bytes(document)?)
-}
-
-pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
-    // Write through a link instead of replacing the link itself.
-    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{:x}", RandomState::new().build_hasher().finish()));
-    let write = || {
-        let mut file = fs::File::create_new(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        if let Ok(old) = fs::metadata(path) {
-            fs::set_permissions(&temporary, old.permissions())?;
-        }
-        fs::rename(&temporary, path)
-    };
-    write().map_err(|e| {
-        let _ = fs::remove_file(&temporary);
-        e.into()
-    })
 }
 
 /// Attached files and document scripts, from every file.

@@ -93,6 +93,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 
 - Files are locked with AES-256, and one password opens the file and allows everything. *If wrong: you can't hand out a file that opens but asks others not to change it.*
 - Passwords longer than 127 bytes, or with characters the format forbids, are refused. No program could open such a file again.
+- Saving over a file keeps its tags, comments and creation date, which the Finder stores outside of it.
 - A new password is typed twice, because a typo would lock you out.
 - If a file had a password, the app asks about it for every new file, and again when pages from another locked file came in.
 - The password of an open file stays in memory while the app runs, and is never written to disk.

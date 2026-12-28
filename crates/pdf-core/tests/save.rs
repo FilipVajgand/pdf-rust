@@ -609,6 +609,44 @@ fn saves_over_the_file_that_is_open() {
     assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left behind");
 }
 
+/// Tags and comments aren't inside the file, but they belong to it.
+#[test]
+fn a_save_keeps_what_the_finder_knows() {
+    use std::os::{darwin::fs::FileTimesExt, unix::fs::PermissionsExt};
+    let path = folder("tags").join("a.pdf");
+    std::fs::write(&path, "the old file").unwrap();
+    let tag = "com.apple.metadata:_kMDItemUserTags";
+    xattr::set(&path, tag, b"bplist00\xa1\x01VTravel").unwrap();
+    xattr::set(&path, "com.apple.metadata:kMDItemFinderComment", b"For Lisbon").unwrap();
+    // The Mac's own notes about a file are about this very one.
+    xattr::set(&path, "com.apple.test#N", b"old").unwrap();
+    let created = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let times = std::fs::FileTimes::new().set_created(created).set_modified(created);
+    std::fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+    // Nobody else may read it, and it can't be written to.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+    save(&join(&[&simple("New", 1)]), &path).unwrap();
+    assert_eq!(xattr::get(&path, tag).unwrap().unwrap(), b"bplist00\xa1\x01VTravel");
+    assert_eq!(xattr::get(&path, "com.apple.metadata:kMDItemFinderComment").unwrap().unwrap(), b"For Lisbon");
+    assert_eq!(xattr::get(&path, "com.apple.test#N").unwrap(), None);
+    let about = std::fs::metadata(&path).unwrap();
+    assert_eq!((about.created().unwrap(), about.permissions().mode() & 0o777), (created, 0o400));
+    assert!(about.modified().unwrap().elapsed().unwrap().as_secs() < 60);
+}
+
+#[test]
+fn names_can_be_as_long_as_the_mac_allows() {
+    let dir = folder("long");
+    for name in ["a".repeat(251), "é".repeat(100), "北京".repeat(41)] {
+        let path = dir.join(name + ".pdf");
+        for _ in 0..2 {
+            save(&join(&[&simple("New", 1)]), &path).unwrap();
+        }
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+}
+
 #[test]
 fn a_failed_save_leaves_the_old_file_alone() {
     use std::os::unix::fs::PermissionsExt;
@@ -623,6 +661,21 @@ fn a_failed_save_leaves_the_old_file_alone() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "the old file");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     assert!(save(&Document::default(), &path).is_err(), "an empty document isn't a PDF");
+    // A folder can't be replaced by a file. That only turns out at the end.
+    std::fs::create_dir(dir.join("Folder")).unwrap();
+    assert!(save(&join(&[&simple("New", 1)]), &dir.join("Folder")).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
+fn a_link_to_a_file_stays_one() {
+    let dir = folder("link");
+    let (path, link) = (dir.join("a.pdf"), dir.join("Shortcut.pdf"));
+    std::fs::write(&path, "the old file").unwrap();
+    std::os::unix::fs::symlink("a.pdf", &link).unwrap();
+    save(&join(&[&simple("New", 1)]), &link).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("a.pdf"));
+    assert!(Source::open(&path, None).is_ok());
 }
 
 #[test]
