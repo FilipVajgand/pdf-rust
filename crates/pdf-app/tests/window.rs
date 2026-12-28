@@ -1,6 +1,6 @@
 mod common;
 
-use common::{CMD, Screen, color, file, pdf};
+use common::{CMD, NONE, Screen, color, file, is_near, pdf};
 use gpui::*;
 use pdf::{PdfBuilder, simple};
 use pdf_core::kurbo;
@@ -68,6 +68,125 @@ fn zooming_keeps_the_spot_under_the_pointer() {
         assert_eq!(now, page);
         assert!(before.distance(after) < 0.5, "{before:?} became {after:?}");
     }
+}
+
+/// Eight pages, with the middle of the fifth in the middle of the window.
+fn on_the_fifth_page() -> Screen {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 8))]);
+    let (middle, fifth) = (s.pages().center(), s.page(4).center());
+    s.scroll(middle, 0., f32::from(middle.y - fifth.y) + 60., NONE);
+    assert_eq!((s.middle().0, s.selected()), (5, vec![5]));
+    s
+}
+
+/// Otherwise you'd look at another page than the one that Delete and Rotate are about.
+#[test]
+fn the_page_you_look_at_stays_when_the_window_changes_its_size() {
+    let mut s = on_the_fifth_page();
+    let (place, at) = (s.middle().1, s.page(4));
+    for (width, height) in [(700., 760.), (1500., 760.), (1500., 460.), (900., 1000.), (1100., 760.)] {
+        s.resize(width, height);
+        let (page, now) = s.middle();
+        assert_eq!((page, s.selected()), (5, vec![5]), "{width} {height}");
+        assert!(now.distance(place) < 1., "{width} {height}: {place:?} became {now:?}");
+    }
+    assert_eq!(s.page(4), at, "it's back where it was");
+    // From somewhere else, it stays there.
+    s.resize(900., 760.);
+    let middle = s.pages().center();
+    s.scroll(middle, 0., -150., NONE);
+    let place = s.middle();
+    s.resize(1200., 760.);
+    assert!(s.middle().0 == place.0 && s.middle().1.distance(place.1) < 1.);
+}
+
+#[test]
+fn a_turned_page_stays_in_sight() {
+    let mut s = on_the_fifth_page();
+    let place = s.middle().1;
+    // Pages are as wide as the window, so it's only about up and down. On a page that lies on its side, that's x.
+    let is_there = |s: &mut Screen, page: usize, is_on_its_side: bool| {
+        let (now, at) = s.middle();
+        assert_eq!(now, page);
+        let off = if is_on_its_side { at.x - place.x } else { at.y - place.y };
+        assert!(off.abs() < 1.5, "{place:?} became {at:?}");
+    };
+    // The first turn makes all the others smaller, because this is the widest page then.
+    for turns in 1..=4 {
+        s.keys("cmd-r");
+        is_there(&mut s, 5, turns % 2 == 1);
+        assert_eq!(s.selected(), [5]);
+    }
+    s.turn();
+    s.settle();
+    is_there(&mut s, 5, false);
+    // The same when it moves within the document.
+    let fifth = s.page_id(4);
+    s.change(|p, cx| p.move_to(&[fifth], 1, cx));
+    s.settle();
+    is_there(&mut s, 2, false);
+}
+
+#[test]
+fn the_start_of_the_document_stays_in_sight() {
+    let mut s = Screen::new(&[file("a.pdf", &simple("A", 3))]);
+    let top = s.page(0).top();
+    for (width, height) in [(1500., 760.), (700., 760.), (1100., 500.), (1100., 760.)] {
+        s.resize(width, height);
+        assert_eq!(s.page(0).top(), top, "{width} {height}");
+    }
+    // But only if you see it. In both directions, when it's zoomed in.
+    s.keys("cmd-= cmd-= cmd-=");
+    let middle = s.pages().center();
+    s.scroll(middle, -90., -250., NONE);
+    let (page, place) = s.middle();
+    for (width, height) in [(900., 760.), (1300., 600.), (1100., 760.)] {
+        s.resize(width, height);
+        let (now, at) = s.middle();
+        assert!((now, page) == (1, 1) && at.distance(place) < 1., "{width} {height}: {place:?} became {at:?}");
+    }
+}
+
+/// Slides that lie on their side, `width` by `height`.
+fn slides(count: usize, width: f64, height: f64) -> std::path::PathBuf {
+    let b = (0..count).fold(PdfBuilder::new(), |b, _| b.page(width, height, ""));
+    file("slides.pdf", &b.build())
+}
+
+/// Two flat ones and more fit into the window, so the one in the middle isn't the first one, even at the start.
+#[test]
+fn flat_pages_at_the_start_stay_in_the_middle() {
+    let mut s = Screen::new(&[slides(6, 800., 200.)]);
+    let second = s.page(1).center();
+    s.click(second);
+    assert_eq!((s.middle().0, s.selected()), (2, vec![2]));
+    s.resize(2000., 760.);
+    assert_eq!((s.middle().0, s.selected()), (2, vec![2]));
+}
+
+#[test]
+fn undoing_a_turn_puts_everything_back() {
+    let mut s = Screen::new(&[slides(8, 792., 612.)]);
+    let (middle, fifth) = (s.pages().center(), s.page(4).center());
+    s.scroll(middle, 0., f32::from(middle.y - fifth.y), NONE);
+    let place = s.page(4);
+    assert!(s.pages().contains(&place.origin) && s.pages().contains(&place.bottom_right()), "all of it is in sight");
+    let is_there = |s: &mut Screen| {
+        let now = s.page(4);
+        assert!(now.size == place.size && is_near(now.top(), place.top(), 1.), "{place:?} became {now:?}");
+    };
+    s.keys("cmd-r");
+    assert_ne!(s.page(4).size, place.size);
+    s.keys("cmd-z");
+    is_there(&mut s);
+    // The next one takes the place of one that's gone, and counts from then on.
+    let at = s.thumbnail(4).center();
+    s.click(at);
+    s.keys("backspace");
+    assert_eq!(s.project(|p, _| p.document().pages.len()), 7);
+    is_there(&mut s);
+    s.resize(800., 760.);
+    assert_eq!((s.middle().0, s.selected()), (5, vec![5]));
 }
 
 #[test]

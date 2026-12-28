@@ -46,6 +46,7 @@ pub struct PageView {
     zoom: Option<f32>,
     scroll: Point<Pixels>,
     bounds: Bounds<Pixels>,
+    middle: Option<Middle>,
     /// Pixels per screen point.
     density: f32,
     /// The text box that's being edited, and the bar that changes how it looks.
@@ -69,6 +70,17 @@ pub struct PageView {
     asked_at: Option<(PageId, kurbo::Point)>,
     /// Pages of which you know why some text can't be changed.
     explained: HashSet<(PageId, bool)>,
+}
+
+/// What's in the middle of the view. It stays there when the window or any page gets another size.
+struct Middle {
+    page: PageId,
+    /// In the PDF's own coordinates, so it's right for a turned page, too.
+    at: kurbo::Point,
+    /// Where everything was then.
+    area: Bounds<Pixels>,
+    view: Bounds<Pixels>,
+    scroll: Point<Pixels>,
 }
 
 /// A page and where it is in the window.
@@ -115,6 +127,7 @@ impl PageView {
             zoom: None,
             scroll: Point::default(),
             bounds: Bounds::default(),
+            middle: None,
             density: 2.,
             editor: None,
             bar: cx.new(|cx| FormatBar::new(window, cx)),
@@ -234,8 +247,42 @@ impl PageView {
         self.zoom = None;
     }
 
+    /// Brings what was in the middle back there, if the window or a page has another size now.
+    fn hold_still(&mut self, cx: &mut Context<Self>) {
+        // After scrolling, it's something else.
+        let Some(middle) = self.middle.as_ref().filter(|middle| middle.scroll == self.scroll) else { return };
+        let (page, spots) = (middle.page, self.spots(cx));
+        let Some(spot) = spots.iter().find(|spot| spot.page.id == page) else { return };
+        if (spot.area, self.bounds) == (middle.area, middle.view) {
+            return;
+        }
+        let by = to_gpui(self.to_window(spot, cx) * middle.at) - self.bounds.center();
+        // Whoever sees the start of the document still wants to see it.
+        let is_at_start = self.scroll.y <= px(0.) && spots[0].page.id == page;
+        self.scroll += point(by.x, if is_at_start { px(0.) } else { by.y });
+        self.keep_in_reach(cx);
+        let area = self.page_bounds(page, cx);
+        if let Some((middle, area)) = self.middle.as_mut().zip(area) {
+            (middle.area, middle.view, middle.scroll) = (area, self.bounds, self.scroll);
+        }
+    }
+
+    /// Remembers what's in the middle now, unless it only came back there.
+    fn look_at_middle(&mut self, cx: &App) {
+        let is_known = |middle: &Middle| middle.scroll == self.scroll && self.spot(middle.page, cx).is_some();
+        if self.middle.as_ref().is_some_and(is_known) {
+            return;
+        }
+        let (view, scroll) = (self.bounds, self.scroll);
+        self.middle = nearest(self.spots(cx), view.center()).map(|spot| {
+            let at = self.to_window(&spot, cx).inverse() * to_kurbo(view.center());
+            Middle { page: spot.page.id, at, area: spot.area, view, scroll }
+        });
+    }
+
     /// Scrolls so that a page starts at the top, unless all of it is in sight already.
     pub fn show_page(&mut self, page: PageId, cx: &mut Context<Self>) {
+        self.hold_still(cx);
         let Some(now) = self.page_bounds(page, cx) else { return };
         if now.top() < self.bounds.top() || now.bottom() > self.bounds.bottom() {
             self.scroll.y += now.top() - self.bounds.top() - px(MARGIN);
@@ -279,8 +326,10 @@ impl PageView {
     fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Scene {
         self.bounds = bounds;
         self.density = window.scale_factor();
+        self.hold_still(cx);
         self.keep_in_reach(cx);
         self.follow_caret(cx);
+        self.look_at_middle(cx);
         let zoom = self.zoom(cx);
         // Also draw half a screen above and below, so that scrolling shows finished pages.
         let ahead = bounds.dilate_y(bounds.size.height / 2.);

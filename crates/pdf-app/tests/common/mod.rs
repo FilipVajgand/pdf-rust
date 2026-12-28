@@ -203,6 +203,26 @@ impl Screen {
         screen
     }
 
+    /// Makes the window larger or smaller.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let change = |_: AnyView, window: &mut Window, _: &mut App| {
+            window.resize(size(px(width), px(height)));
+            window.scale_factor()
+        };
+        let scale = self.cx.update_window(self.window, change).unwrap();
+        // The stand-in for a real window only hears of its size this way.
+        self.cx.simulate_window_scale_factor_change(self.window, scale);
+        self.settle();
+    }
+
+    /// What's in the middle of the pages: which page, counted from 1, and where on it in the PDF's own coordinates.
+    pub fn middle(&mut self) -> (usize, kurbo::Point) {
+        let size = self.cx.update_window(self.window, |_, window, _| window.viewport_size()).unwrap();
+        let middle = point((px(219.) + size.width) / 2., (px(52.) + size.height) / 2.);
+        let (page, at) = self.view(|v, cx| v.page_at(middle, cx)).expect("a page is in the middle");
+        (self.project(|p, _| p.document().pages.iter().position(|p| p.id == page)).unwrap() + 1, at)
+    }
+
     /// Switches to the dark look.
     pub fn dark(&mut self) {
         self.cx.update(|cx| {

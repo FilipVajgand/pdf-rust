@@ -7,6 +7,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - The page list shows two pages per row, so six ticket pages fit without scrolling.
 - Files dropped together are one step to undo. Undo never takes the first file away, because an empty window would look like a loss.
 - Scrolling selects the page in the middle of the view, unless several are selected. Rotate and Delete then mean the page you're looking at.
+- What's in the middle of the view stays there when the window or a page gets another size. Only the start of the document stays at the top.
 - The app stays open without a window, like other Mac apps. It doesn't make itself the default app for PDFs.
 - "This file is locked" and "this file is signed" are said once per file while the app runs. Several such files in one drop are one question.
 - Attached files and document scripts are carried over. An e-invoice without its data file would be worthless. Only "Save Selected Pages As…" leaves attached files out: nothing in the window shows them, so you'd give them away without knowing.
