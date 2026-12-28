@@ -43,6 +43,11 @@ impl Page {
         })
     }
 
+    /// Whether its text has been read. That happens only once, but for some damaged files it never ends.
+    pub fn is_read(&self) -> bool {
+        self.source.boxes[self.index].get().is_some()
+    }
+
     /// What a box was in the file.
     pub fn original_box(&self, b: &TextBox) -> Option<Arc<TextBox>> {
         let mut originals = self.originals().iter().filter(|_| b.from.is_some());

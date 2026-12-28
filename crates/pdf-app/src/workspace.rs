@@ -402,7 +402,9 @@ pub fn choose_and_open(cx: &mut App) {
 
 /// Tells you something about the text you're editing, below the pages.
 fn say(notice: &Notice, view: &Entity<PageView>, window: &mut Window, cx: &mut App) {
-    let note = Notification::info(notice.text.clone()).placement(Anchor::BottomRight);
+    // The same notice again takes the place of the first.
+    let text = &notice.text;
+    let note = Notification::info(text.clone()).id1::<Notice>(text.clone()).placement(Anchor::BottomRight);
     let Some((page, at)) = notice.add_text_at else { return window.push_notification(note, cx) };
     let view = view.downgrade();
     let add = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {

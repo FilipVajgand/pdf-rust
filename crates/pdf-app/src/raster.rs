@@ -1,6 +1,7 @@
 //! Pictures of pages. They're drawn in the background and kept while they're near the screen.
 
 use crate::Project;
+use futures::channel::oneshot;
 use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Task, Window, fill, point, px, size, white};
 use pdf_core::{Bitmap, Page, PageId, Part, kurbo::Rect};
 use std::{
@@ -13,7 +14,7 @@ use std::{
 /// work, and so that a page magnified a lot only needs the squares on screen.
 const TILE: u32 = 1024;
 
-/// How long a damaged page may take before the app gives up on it.
+/// How long drawing may take before the app gives up on the page. It never ends for some damaged files.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A picture and the area of the page it covers, in points from the page's top left.
@@ -108,6 +109,11 @@ impl Rasters {
         show(self.thumbnails.entry(page.id).or_default(), &mut self.last_layer, page, scale, all, all, cx)
     }
 
+    /// Whether a page took too long.
+    pub fn has_given_up(&self, page: PageId) -> bool {
+        self.stuck.contains(&page)
+    }
+
     /// Stops trying to draw a page that takes too long.
     pub fn give_up(&mut self, page: PageId) {
         self.stuck.insert(page);
@@ -182,9 +188,22 @@ impl Layer {
     }
 
     fn start(&self, at: (u32, u32), cx: &mut Context<Project>) -> Tile {
-        let (id, page, scale, part) = (self.id, self.page.clone(), self.scale, self.part(at));
-        let page_id = page.id;
-        let drawing = cx.background_spawn(async move { to_image(pdf_core::draw(&page, scale, Some(part)).ok()?) });
+        let (page, scale, part) = (self.page.clone(), self.scale, self.part(at));
+        self.start_with(at, async move { to_image(pdf_core::draw(&page, scale, Some(part)).ok()?) }, cx)
+    }
+
+    fn start_with(
+        &self,
+        at: (u32, u32),
+        draw: impl Future<Output = Option<Arc<RenderImage>>> + Send + 'static,
+        cx: &mut Context<Project>,
+    ) -> Tile {
+        let (id, page) = (self.id, self.page.id);
+        let (begin, has_begun) = oneshot::channel();
+        let drawing = cx.background_spawn(async move {
+            let _ = begin.send(());
+            draw.await
+        });
         let drawing = cx.spawn(async move |project, cx| {
             let image = drawing.await;
             let _ = project.update(cx, |p, cx| {
@@ -193,9 +212,11 @@ impl Layer {
             });
         });
         let patience = cx.spawn(async move |project, cx| {
+            // Waiting for a free processor core doesn't count.
+            let _ = has_begun.await;
             cx.background_executor().timer(PATIENCE).await;
             let _ = project.update(cx, |p, cx| {
-                p.rasters.give_up(page_id);
+                p.rasters.give_up(page);
                 cx.notify();
             });
         });
@@ -235,5 +256,30 @@ impl Layer {
             let (x, y) = (p.x as f64 / s, p.y as f64 / s);
             Some(Piece { area: Rect::new(x, y, x + p.width as f64 / s, y + p.height as f64 / s), image: image.clone() })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use pdf_core::{Document, Source};
+
+    const PAGE: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+        2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+        3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\ntrailer<</Root 1 0 R>>";
+
+    #[gpui::test]
+    fn drawing_can_not_take_forever(cx: &mut TestAppContext) {
+        let mut document = Document::default();
+        document.insert(0, &Source::from_bytes("a.pdf", PAGE.to_vec(), None).ok().unwrap());
+        let page = document.pages[0].clone();
+        let project = cx.new(|_| Project::default());
+        for seconds in [9, 11] {
+            let layer = Layer { id: 1, page: page.clone(), scale: 1., tiles: HashMap::new() };
+            let _tile = project.update(cx, |_, cx| layer.start_with((0, 0), std::future::pending(), cx));
+            cx.executor().advance_clock(Duration::from_secs(seconds));
+            assert_eq!(project.read_with(cx, |p, _| p.rasters.has_given_up(page.id)), seconds > 10, "{seconds}");
+        }
     }
 }

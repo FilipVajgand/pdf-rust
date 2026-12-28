@@ -248,9 +248,13 @@ impl Screen {
     }
 
     pub fn send(&mut self, event: impl InputEvent) {
-        let event = event.to_platform_input();
-        self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.send_now(event.to_platform_input());
         self.settle();
+    }
+
+    /// The same, but it doesn't wait for anything that this starts.
+    pub fn send_now(&mut self, event: PlatformInput) {
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     }
 
     pub fn move_to(&mut self, position: Point<Pixels>, pressed_button: Option<MouseButton>) {
@@ -562,10 +566,10 @@ impl Screen {
         self.cx.background_executor().dispatcher().as_test().unwrap().scheduler().pending_task_counts().1
     }
 
-    /// Lets the clock go on to where the next thing is due, without doing any of the work that's waiting.
-    pub fn let_time_pass_meanwhile(&mut self) {
+    /// Lets time pass without doing any of the work that's waiting.
+    pub fn let_time_pass_meanwhile(&mut self, seconds: f32) {
         let dispatcher = self.cx.background_executor().dispatcher().clone();
-        dispatcher.as_test().unwrap().advance_clock_to_next_timer();
+        dispatcher.as_test().unwrap().scheduler().clock().advance(std::time::Duration::from_secs_f32(seconds));
     }
 
     /// Turns the first page, without waiting for anything.
@@ -603,6 +607,11 @@ impl Screen {
     /// Everything the app told you so far.
     pub fn told(&mut self) -> Vec<String> {
         self.cx.update(|cx| cx.global::<Told>().0.clone())
+    }
+
+    /// How many notices are in the window.
+    pub fn notices(&mut self) -> usize {
+        self.cx.update_window(self.window, |_, window, cx| window.notifications(cx).len()).unwrap()
     }
 
     /// A page as it would be saved right now.

@@ -13,10 +13,15 @@ use pdf_core::{
     kurbo::{Affine, Rect},
     layout,
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Between the caret and the edge of the view.
 const NEAR: Pixels = px(24.);
+/// A click waits this long for a page's text. On real pages, that takes a few milliseconds.
+const A_MOMENT: Duration = Duration::from_millis(100);
 
 /// The text boxes of a page. They're found in the background.
 pub struct Boxes {
@@ -162,10 +167,27 @@ impl PageView {
 
     // Finding boxes
 
+    /// Whether anything on a page can be changed. Its text has to be read for that. It nearly always is already,
+    /// but for some damaged files that never ends, so the window can't wait for it. Then this says why.
+    pub(super) fn can_change(&self, page: &Page, cx: &mut Context<Self>) -> bool {
+        let text = if self.project.read(cx).rasters.has_given_up(page.id) {
+            "This page can't be drawn, so nothing on it can be changed. It's saved the way it is."
+        } else if !is_soon_read(page) {
+            "This page is still being read. Try again in a moment."
+        } else {
+            return true;
+        };
+        cx.emit(Notice { text: text.into(), add_text_at: None });
+        false
+    }
+
     /// Finds the boxes of the pages in sight, and forgets the others.
     pub(super) fn find_boxes(&mut self, near: &[Spot], cx: &mut Context<Self>) {
-        self.boxes.retain(|id, _| near.iter().any(|spot| spot.page.id == *id));
-        for page in near.iter().map(|spot| spot.page.clone()) {
+        let rasters = &self.project.read(cx).rasters;
+        let near = near.iter().map(|spot| spot.page.clone()).filter(|page| !rasters.has_given_up(page.id));
+        let near: Vec<Arc<Page>> = near.collect();
+        self.boxes.retain(|id, _| near.iter().any(|page| page.id == *id));
+        for page in near {
             let id = page.id;
             if self.boxes.get(&id).is_some_and(|b| Arc::ptr_eq(&b.page, &page)) {
                 continue;
@@ -189,7 +211,7 @@ impl PageView {
         }
     }
 
-    /// Finds the boxes of the page at `at` right now, if they aren't known yet.
+    /// Finds the boxes of the page at `at` right now, if they aren't known yet. Its text has been read.
     pub(super) fn find_boxes_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(page) = self.spot_at(at, cx).map(|spot| spot.page) else { return };
         if !self.boxes.get(&page.id).is_some_and(|b| b.is_ready && Arc::ptr_eq(&b.page, &page)) {
@@ -260,8 +282,12 @@ impl PageView {
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = event.position;
+        let page = self.spot_at(at, cx).map(|spot| spot.page);
         let is_in_editor = self.editor.as_ref().is_some_and(|e| e.read(cx).part_at(at).is_some());
-        if self.tool == Tool::AddText {
+        if page.as_ref().is_some_and(|page| !self.can_change(page, cx)) {
+            self.finish(window, cx);
+            window.focus(&self.focus, cx);
+        } else if self.tool == Tool::AddText {
             self.start_box(at, window, cx);
         } else if self.tool.is_pen() {
             if self.is_on_held(at, cx) {
@@ -277,8 +303,8 @@ impl PageView {
             window.focus(&self.focus, cx);
             self.explain(at, cx);
         }
-        if let Some((page, _)) = self.page_at(at, cx) {
-            self.project.update(cx, |p, cx| p.look_at(page, cx));
+        if let Some(page) = page {
+            self.project.update(cx, |p, cx| p.look_at(page.id, cx));
         }
     }
 
@@ -371,6 +397,15 @@ impl PageView {
             cx.emit(Notice { text: text.into(), add_text_at: Some((id, at)) });
         }
     }
+}
+
+/// Whether a page's text has been read, or is within a moment. That goes on in the background.
+fn is_soon_read(page: &Page) -> bool {
+    let end = Instant::now() + A_MOMENT;
+    while !page.is_read() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    page.is_read()
 }
 
 /// Where the outline of a box is, with some room around its letters.

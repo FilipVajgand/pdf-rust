@@ -110,6 +110,9 @@ impl PageView {
         cx: &mut Context<Self>,
     ) {
         let Some(page) = self.project.read(cx).page(page).cloned() else { return };
+        if !self.can_change(&page, cx) {
+            return;
+        }
         self.put_tool_away(cx);
         let (width, height) = page.size();
         // When zoomed in, all of it should be in sight.
@@ -333,6 +336,7 @@ impl PageView {
         let Some(old) = self.spot(id, cx) else { return };
         // It can be dragged to another page, but not off all of them.
         let over = nearest(self.spots(cx), at).filter(|_| drag.part == Part::Inside);
+        let over = over.filter(|over| self.can_change(&over.page, cx));
         let new = over.unwrap_or(Spot { page: old.page.clone(), area: old.area });
         let to_view = self.view_to_window(&new, cx).inverse() * self.to_window(&old, cx) * held.item.frame;
         let middle = to_view * held.item.area().center();

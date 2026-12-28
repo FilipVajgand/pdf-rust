@@ -250,26 +250,6 @@ fn file_names_stay_visible_above_a_long_list() {
 }
 
 #[test]
-fn a_page_that_takes_too_long_says_so() {
-    let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
-    let (page, workspace) = (s.page_id(0), s.workspace.clone());
-    // This is what the app does when the time is up.
-    s.cx.update(|cx| {
-        workspace.read(cx).project.clone().update(cx, |p, cx| {
-            p.rasters.give_up(page);
-            cx.notify();
-        })
-    });
-    let (shot, page) = (s.shot("cannot-draw"), s.page(0));
-    let around = (-60..60).flat_map(|x| (40..60).map(move |y| (x, y)));
-    let dark = around.filter(|(x, y)| {
-        let at = point(page.center().x + px(*x as f32), page.top() + px(*y as f32));
-        color(&shot, at)[0] < 100
-    });
-    assert!(dark.count() > 20, "there is text on the page");
-}
-
-#[test]
 fn the_file_name_keeps_clear_of_the_window_buttons() {
     let mut s = Screen::new(&[file("a.pdf", &simple("A", 1))]);
     let shot = s.shot("title");

@@ -308,7 +308,7 @@ fn it_says_so_when_saving_takes_long() {
             let mut seen = false;
             while s.step() {
                 if is_slow {
-                    s.let_time_pass_meanwhile();
+                    s.let_time_pass_meanwhile(0.4);
                 }
                 seen |= state(&mut s) == "2 pages · Saving…";
             }

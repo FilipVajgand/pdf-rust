@@ -111,7 +111,8 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 ## Damaged files
 
 - If something can't be read where it should be, the app shows and saves what can be found by searching. Of randomly damaged copies, 0.1 % look different when saved. Without this it was up to 40 %.
-- A page that takes over 10 seconds to draw isn't tried again until the file is reopened.
+- A page that takes over 10 seconds to draw isn't tried again until the file is reopened. Nothing on it can be changed, but it can be moved, turned and deleted, and it's saved as it is.
+- A click waits at most a tenth of a second for a page's text. Real pages take a few milliseconds, but for a damaged one it could be forever. *If wrong: on a very full page, the first click only says that it's still being read.*
 - A pattern that a damaged number made nearly endless is cut down.
 - Things that a later change deleted aren't shown, even if a page still mentions them.
 
