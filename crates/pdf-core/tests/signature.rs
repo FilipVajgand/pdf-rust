@@ -148,7 +148,7 @@ fn other_pictures_stay_as_they_are() {
 #[test]
 fn other_files_are_refused() {
     for file in [&b""[..], b"hello", b"\x89PNG\r\n\x1a\nhello"] {
-        assert_eq!(off_paper(file).err(), Some(NotAPicture));
+        assert_eq!(off_paper(file).err(), Some(NotAPicture::Unreadable));
     }
     for (width, height) in [(1, 1), (1, 300), (300, 1), (2, 2)] {
         off_paper(&encoded(RgbImage::from_pixel(width, height, [9; 3].into()), ImageFormat::Png)).unwrap();

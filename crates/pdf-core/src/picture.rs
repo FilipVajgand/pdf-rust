@@ -36,13 +36,29 @@ impl PartialEq for Picture {
     }
 }
 
-/// This isn't a PNG or JPEG file, or it's damaged.
+/// Why a file can't be used as a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotAPicture;
+pub enum NotAPicture {
+    /// It's neither a PNG nor a JPEG, but another picture, such as a photo from a phone.
+    OtherKind,
+    /// It's something else, or damaged.
+    Unreadable,
+}
+
+impl NotAPicture {
+    pub(crate) fn because_of(file: &[u8]) -> Self {
+        if Picture::is_other_kind(file) { Self::OtherKind } else { Self::Unreadable }
+    }
+}
 
 impl fmt::Display for NotAPicture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("This isn't a PNG or JPEG picture, or it's damaged.")
+        f.write_str(match self {
+            Self::OtherKind => {
+                "This kind of picture can't be added. Open it in Preview and export it as PNG or JPEG first."
+            }
+            Self::Unreadable => "This isn't a PNG or JPEG picture, or it's damaged.",
+        })
     }
 }
 
@@ -54,9 +70,19 @@ impl Picture {
         file.starts_with(b"\x89PNG\r\n\x1a\n") || file.starts_with(&[0xff, 0xd8, 0xff])
     }
 
+    /// Whether a file says that it's a picture that can't be read here: HEIC, AVIF, TIFF, GIF, WebP or BMP.
+    pub fn is_other_kind(file: &[u8]) -> bool {
+        let says = |at: usize, word: &[u8]| file.get(at..).is_some_and(|rest| rest.starts_with(word));
+        let is_photo = [&b"hei"[..], b"hev", b"mif1", b"msf1", b"avi"].iter().any(|kind| says(8, kind));
+        (says(4, b"ftyp") && is_photo)
+            || [&b"II*\0"[..], b"MM\0*", b"GIF8"].iter().any(|kind| says(0, kind))
+            || (says(0, b"RIFF") && says(8, b"WEBP"))
+            || (says(0, b"BM") && says(6, &[0; 4]))
+    }
+
     /// Reads a PNG or JPEG file.
     pub fn read(file: &[u8]) -> Result<Self, NotAPicture> {
-        guarded(|| read(file)).ok().flatten().ok_or(NotAPicture)
+        guarded(|| read(file)).ok().flatten().ok_or_else(|| NotAPicture::because_of(file))
     }
 
     /// From the square that PDFs draw pictures in to an area as large as this one, running downwards.

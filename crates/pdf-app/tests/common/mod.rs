@@ -424,6 +424,17 @@ impl Screen {
         (self.window, self.workspace.clone())
     }
 
+    /// How many windows there are, and which one is in front.
+    pub fn windows(&mut self) -> (usize, Option<AnyWindowHandle>) {
+        self.cx.update(|cx| (cx.windows().len(), cx.active_window()))
+    }
+
+    /// Opens a file like the Finder does. There's a new window for it, or not.
+    pub fn open_file(&mut self, file: PathBuf) {
+        self.cx.update(|cx| pdf_app::open_files(&[file], cx));
+        self.settle();
+    }
+
     /// Brings a window to the front.
     pub fn activate(&mut self, window: &(AnyWindowHandle, Entity<Workspace>)) {
         self.cx.update_window(window.0, |_, window, _| window.activate_window()).unwrap();

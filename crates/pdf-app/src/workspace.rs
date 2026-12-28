@@ -45,9 +45,12 @@ struct Windows(Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
 
 impl Global for Windows {}
 
-/// Files you were told about, because they're locked or signed. You're told once.
+/// Files you were told about, because they're locked or signed. You're told each of these once.
 #[derive(Default)]
-struct Told(HashSet<PathBuf>);
+struct Told {
+    locked: HashSet<PathBuf>,
+    signed: HashSet<PathBuf>,
+}
 
 impl Global for Told {}
 
@@ -377,6 +380,12 @@ pub(crate) fn open_windows(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspa
 /// Opens each file in a window of its own. A window that's still empty is used first.
 pub fn open_files(files: &[PathBuf], cx: &mut App) {
     for file in files {
+        // Another window would show it without the changes that you've made in the first.
+        let known = open_windows(cx).into_iter().find(|(_, w)| w.read(cx).project.read(cx).is_from(file));
+        if let Some((window, _)) = known {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+            continue;
+        }
         let empty = open_windows(cx).into_iter().find(|(_, workspace)| {
             let w = workspace.read(cx);
             !w.is_opening && w.project.read(cx).is_new()
@@ -433,7 +442,7 @@ fn which(some: &[&Arc<Source>], of: usize) -> String {
 
 /// Asks whether you may change files whose author locked them, and leaves them out if not.
 async fn allow_locked(files: &mut Vec<Arc<Source>>, count: usize, cx: &mut AsyncWindowContext) {
-    let Ok(told) = cx.update(|_, cx| cx.default_global::<Told>().0.clone()) else { return };
+    let Ok(told) = cx.update(|_, cx| cx.default_global::<Told>().locked.clone()) else { return };
     let is_new = |s: &&Arc<Source>| s.restricted && !s.path.as_ref().is_some_and(|p| told.contains(p));
     let locked: Vec<_> = files.iter().filter(is_new).collect();
     if locked.is_empty() {
@@ -443,14 +452,20 @@ async fn allow_locked(files: &mut Vec<Arc<Source>>, count: usize, cx: &mut Async
     let answers = [PromptButton::ok("Continue"), PromptButton::cancel("Cancel")];
     if ask(PromptLevel::Info, &text, "Continue only if you have the right to.", &answers, cx).await == Some(0) {
         let paths: Vec<_> = locked.iter().filter_map(|s| s.path.clone()).collect();
-        let _ = cx.update(|_, cx| cx.default_global::<Told>().0.extend(paths));
+        let _ = cx.update(|_, cx| cx.default_global::<Told>().locked.extend(paths));
     } else {
         files.retain(|s| !is_new(&s));
     }
 }
 
 async fn warn_about_signed(files: &[Arc<Source>], count: usize, cx: &mut AsyncWindowContext) {
-    let signed: Vec<_> = files.iter().filter(|s| s.signed).collect();
+    let Ok(signed) = cx.update(|_, cx| {
+        let told = &mut cx.default_global::<Told>().signed;
+        let mut is_new = |s: &&Arc<Source>| s.path.as_ref().is_none_or(|path| told.insert(path.clone()));
+        files.iter().filter(|s| s.signed && is_new(s)).collect::<Vec<_>>()
+    }) else {
+        return;
+    };
     let (text, detail) = match &signed[..] {
         [] => return,
         [_] if count == 1 => ("This PDF has a digital signature.".into(), "Saving changes will break it."),

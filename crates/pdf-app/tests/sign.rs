@@ -222,6 +222,12 @@ fn only_pictures_can_be_imported() {
     let said = s.question().unwrap();
     assert!(said.contains("“ticket.pdf”") && said.contains("PNG or JPEG"), "{said}");
     s.answer("OK");
+    // Phones take photos like this.
+    s.choose_files(vec![file("photo.heic", b"\0\0\0\x24ftypheic\0\0\0\0mif1")]);
+    s.click(dialog("import"));
+    s.wait(1.);
+    assert!(s.question().unwrap().contains("Preview"));
+    s.answer("OK");
     // The dialog is still there.
     draw(&mut s);
     s.click(dialog("use"));

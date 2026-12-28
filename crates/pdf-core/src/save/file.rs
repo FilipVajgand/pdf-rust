@@ -9,12 +9,13 @@ use std::{
     time::SystemTime,
 };
 
-/// What a file was like when it was written, to notice when something else changes it.
+/// What a file was like when it was read or written, to notice when something else changes it.
 #[derive(Clone, Debug)]
 pub struct Stamp {
     size: u64,
     date: Option<SystemTime>,
-    content: u64,
+    /// Only for files that were written here.
+    content: Option<u64>,
 }
 
 /// What became of a file since then.
@@ -26,11 +27,18 @@ pub enum Found {
 }
 
 impl Stamp {
+    /// What a file is like now.
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        let now = fs::metadata(path)?;
+        Ok(Self { size: now.len(), date: now.modified().ok(), content: None })
+    }
+
     pub fn check(&self, path: &Path) -> Found {
         let Ok(now) = fs::metadata(path) else { return Found::Gone };
         // Drives in a network may change the date themselves, a little after a file was written.
-        let is_same = now.len() == self.size
-            && (now.modified().ok() == self.date || fs::read(path).is_ok_and(|now| checksum(&now) == self.content));
+        let has_same_content =
+            || self.content.is_some() && fs::read(path).is_ok_and(|now| Some(checksum(&now)) == self.content);
+        let is_same = now.len() == self.size && (now.modified().ok() == self.date || has_same_content());
         if is_same { Found::Same } else { Found::Changed }
     }
 }
@@ -55,7 +63,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<Stamp, SaveError> {
         sync(&file)?;
         let date = file.metadata()?.modified().ok();
         fs::rename(&temporary, path)?;
-        Ok(Stamp { size: bytes.len() as u64, date, content: checksum(bytes) })
+        Ok(Stamp { size: bytes.len() as u64, date, content: Some(checksum(bytes)) })
     };
     write().map_err(|e: io::Error| {
         let _ = fs::remove_file(&temporary);

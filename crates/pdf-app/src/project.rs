@@ -2,7 +2,7 @@
 
 use crate::raster::Rasters;
 use gpui::*;
-use pdf_core::{Checkpoint, Document, Edit, History, Page, PageId, SaveOptions, Shrink, Source, Stamp, Swap};
+use pdf_core::{Checkpoint, Document, Edit, Found, History, Page, PageId, SaveOptions, Shrink, Source, Stamp, Swap};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -304,6 +304,18 @@ impl Project {
 
     fn first_source(&self) -> Option<&Arc<Source>> {
         self.document().pages.first().map(|p| &p.source)
+    }
+
+    /// Whether this is what's in a file, perhaps with changes that aren't saved yet.
+    pub fn is_from(&self, file: &Path) -> bool {
+        let Some(first) = self.first_source() else { return false };
+        let (own, stamp) = match &self.place {
+            Some(place) => (Some(&place.path), Some(&place.stamp)),
+            None => (first.path.as_ref(), first.stamp.as_ref()),
+        };
+        let is_same =
+            own.is_some_and(|own| own.canonicalize().is_ok_and(|a| file.canonicalize().is_ok_and(|b| a == b)));
+        is_same && stamp.is_some_and(|stamp| stamp.check(file) == Found::Same)
     }
 
     /// What the document is called.

@@ -9,6 +9,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Scrolling selects the page in the middle of the view, unless several are selected. Rotate and Delete then mean the page you're looking at.
 - What's in the middle of the view stays there when the window or a page gets another size. Only the start of the document stays at the top.
 - The app stays open without a window, like other Mac apps. It doesn't make itself the default app for PDFs.
+- A file that's already open comes to the front in its window, with your changes. It's opened anew only if something else has changed it since.
 - "This file is locked" and "this file is signed" are said once per file while the app runs. Several such files in one drop are one question.
 - Attached files and document scripts are carried over. An e-invoice without its data file would be worthless. Only "Save Selected Pages As…" leaves attached files out: nothing in the window shows them, so you'd give them away without knowing.
 - A digital signature's picture stays as a plain stamp, and the signature itself goes. Saving breaks it in any case, and a broken one shows up as an error in Acrobat. *If wrong: the field can't be signed again.*
@@ -41,6 +42,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - The amber outline only counts letters you added or moved. Many files have boxes that touch already.
 - Dragged text stays on its page, because letters beyond the edge would be lost. It can't go to another page either, since its fonts belong to this one. *If wrong: it has to be copied into a new box there.*
 - A triple click selects the line you see. Tab does nothing, because PDFs have no tabs.
+- A click on the title leaves the keyboard in the text, so you can move the window while you type.
 - Shift-click chooses several boxes, Backspace deletes them, Escape lets go.
 
 ## Fonts
@@ -52,6 +54,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Typed letters aren't joined into ligatures, so the caret has a place between any two. Pairs such as AV do move closer.
 - A font switch is said once per pair of fonts, "this text can't be changed" once per page, and a letter that no font has every time.
 - The font bar has 24 colours and those of the page. There's no colour picker.
+- A typed size counts however you go on, with Enter, Tab or a click somewhere else. Escape brings the old one back.
 
 ## Underlines, markers and links
 
@@ -90,6 +93,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 - Away from text, and on scans, the highlighter marks a band as tall as a line of text. *If wrong: a crooked scan gets a straight band.*
 - The first click on a highlight or drawing picks it up, a second one edits the text below.
 - There's no eraser. A right click offers "Delete".
+- The click that brings a window to the front doesn't draw, mark or add anything. It only puts the caret into text.
 
 ## Smaller files
 
@@ -128,7 +132,7 @@ The [design](superpowers/specs/2026-12-27-pdf-editor-design.md) says what the ap
 
 - Page labels (i, ii, 1, 2), the opening view and XMP metadata aren't kept when saving.
 - Fonts with adjustable weight only offer their normal one.
-- Only PNG and JPEG pictures can be added.
+- Only PNG and JPEG pictures can be added. For others, such as HEIC photos from a phone, the app says how to convert them.
 - Text in scripts whose letters join up, change places or run from right to left, such as Arabic, Hebrew, Thai and those of India, can't be changed or typed. Emoji can't be typed either, because PDF fonts have no coloured pictures. The app says so.
 - A highlight doesn't follow when the text below it changes, until the file is saved and opened again. Highlights from other programs that cover several lines never follow.
 - Check boxes and buttons that a file has no drawing for aren't shown. The same goes for fields filled in with those scripts. Other programs still draw them.

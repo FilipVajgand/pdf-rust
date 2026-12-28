@@ -347,7 +347,7 @@ fn other_files_are_refused() {
     let mut huge = png(&quarters(4, 4));
     huge[16..24].copy_from_slice(&[0, 1, 0x86, 0xa0, 0, 1, 0x86, 0xa0]);
     for file in [&b""[..], b"hello", &pdf, &huge, &png(&quarters(40, 20))[..60]] {
-        assert_eq!(Picture::read(file).err(), Some(NotAPicture));
+        assert_eq!(Picture::read(file).err(), Some(NotAPicture::Unreadable));
     }
 }
 

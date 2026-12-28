@@ -3,7 +3,7 @@
 mod looks;
 mod repair;
 
-use crate::{PageBox, PageText, Picture};
+use crate::{NotAPicture, PageBox, PageText, Picture, Stamp};
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use repair::Missing;
@@ -19,6 +19,8 @@ pub struct Source {
     /// The file's name, without its folder.
     pub name: String,
     pub path: Option<PathBuf>,
+    /// What the file was like then.
+    pub stamp: Option<Stamp>,
     /// The file without its encryption. This is what gets drawn.
     pub bytes: Arc<Vec<u8>>,
     /// The same file as a tree of objects. This is what gets copied when saving.
@@ -47,6 +49,8 @@ pub enum OpenError {
     WrongPassword,
     /// It's a PNG or JPEG file.
     Picture,
+    /// It's a picture, but not one of those.
+    OtherPicture,
     Unreadable(String),
 }
 
@@ -56,6 +60,7 @@ impl fmt::Display for OpenError {
             Self::NeedsPassword => f.write_str("This PDF needs a password."),
             Self::WrongPassword => f.write_str("That password didn't open the PDF."),
             Self::Picture => f.write_str("This is a picture. To put it in a PDF, open the PDF and drop it on a page."),
+            Self::OtherPicture => NotAPicture::OtherKind.fmt(f),
             Self::Unreadable(why) => write!(f, "This file can't be read as a PDF ({why})."),
         }
     }
@@ -80,10 +85,12 @@ impl From<std::io::Error> for OpenError {
 
 impl Source {
     pub fn open(path: &Path, password: Option<&str>) -> Result<Arc<Self>, OpenError> {
+        // If something changes it while it's read, it counts as changed.
+        let stamp = Stamp::of(path)?;
         let bytes = std::fs::read(path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut source = Self::read(&name, bytes, password)?;
-        source.path = Some(path.to_owned());
+        (source.path, source.stamp) = (Some(path.to_owned()), Some(stamp));
         Ok(Arc::new(source))
     }
 
@@ -94,6 +101,9 @@ impl Source {
     fn read(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<Self, OpenError> {
         if Picture::is_picture(&bytes) {
             return Err(OpenError::Picture);
+        }
+        if Picture::is_other_kind(&bytes) {
+            return Err(OpenError::OtherPicture);
         }
         let mut bytes = Arc::new(bytes);
         let Loaded { mut doc, had_password, restricted } = match Loaded::read(&bytes, password) {
@@ -133,6 +143,7 @@ impl Source {
         Ok(Self {
             name: name.into(),
             path: None,
+            stamp: None,
             bytes,
             doc,
             pdf,

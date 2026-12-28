@@ -284,6 +284,75 @@ fn a_click_on_the_title_does_not_take_the_keyboard() {
     assert_eq!(s.project(|p, _| p.document().pages.len()), 1);
 }
 
+/// A second window would show the file without your changes.
+#[test]
+fn opening_a_file_again_shows_its_window() {
+    let ticket = file("ticket.pdf", &simple("ticket", 2));
+    let mut s = Screen::new(std::slice::from_ref(&ticket));
+    let first = s.here();
+    s.keys("cmd-r");
+    let other = s.open_window(file("other.pdf", &simple("other", 1)));
+    let link = ticket.with_file_name("link.pdf");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&ticket, &link).unwrap();
+    for path in [&ticket, &link] {
+        s.activate(&other);
+        assert_eq!(s.windows(), (2, Some(other.0)));
+        s.open_file(path.clone());
+        assert_eq!(s.windows(), (2, Some(first.0)), "{path:?}");
+    }
+    // An empty window isn't needed for it.
+    let empty = s.open_window(file("empty.pdf", b"not a PDF"));
+    s.answer("OK");
+    s.open_file(ticket.clone());
+    assert_eq!(s.windows(), (3, Some(first.0)));
+    // Saved elsewhere, it's that file, and no longer the first one.
+    let saved = ticket.with_file_name("saved.pdf");
+    s.go_to(&first);
+    s.save_to(Some(saved.clone()));
+    s.keys("cmd-s");
+    s.activate(&other);
+    s.open_file(saved.clone());
+    assert_eq!(s.windows(), (3, Some(first.0)));
+    s.open_file(ticket.clone());
+    s.go_to(&empty);
+    assert_eq!((s.order().as_str(), s.windows()), ("ticket1 ticket2", (3, Some(empty.0))));
+}
+
+#[test]
+fn a_file_that_has_changed_is_opened_again() {
+    let ticket = file("ticket.pdf", &simple("ticket", 2));
+    let mut s = Screen::new(std::slice::from_ref(&ticket));
+    let first = s.here();
+    file("ticket.pdf", &simple("ticket", 3));
+    s.open_window(ticket.clone());
+    assert_eq!(s.order(), "ticket1 ticket2 ticket3");
+    // The same after it was saved.
+    s.go_to(&first);
+    let saved = ticket.with_file_name("saved.pdf");
+    s.save_to(Some(saved.clone()));
+    s.keys("cmd-shift-s");
+    file("saved.pdf", &simple("saved", 1));
+    s.open_window(saved.clone());
+    assert_eq!(s.order(), "saved1");
+}
+
+/// The document that's there then has nothing of the file any more.
+#[test]
+fn a_file_whose_pages_were_removed_is_opened_again() {
+    let ticket = file("ticket.pdf", &simple("ticket", 1));
+    let mut s = Screen::new(std::slice::from_ref(&ticket));
+    s.keys("cmd-r");
+    s.save_to(Some(ticket.clone()));
+    s.keys("cmd-shift-s");
+    let page = s.thumbnail(0).center();
+    s.click(page);
+    s.keys("backspace");
+    assert_eq!(s.order(), "");
+    s.open_window(ticket);
+    assert_eq!(s.order(), "ticket1");
+}
+
 #[test]
 fn the_tools_stay_where_they_are() {
     let mut s = Screen::new(&[file("Tickets from Paris to Lisbon.pdf", &simple("A", 2))]);

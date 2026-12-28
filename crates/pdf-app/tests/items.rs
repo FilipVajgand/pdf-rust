@@ -173,6 +173,21 @@ fn other_files_are_refused_by_name() {
     assert!(said.contains("“broken.png”") && said.contains("damaged"), "{said}");
 }
 
+/// Such as photos from a phone.
+#[test]
+fn other_kinds_of_pictures_say_what_to_do() {
+    let mut s = Screen::new(&[page("")]);
+    let middle = s.page(0).center();
+    s.drop_files(&[file("photo.heic", b"\0\0\0\x24ftypheic\0\0\0\0mif1")], middle);
+    let said = s.question().unwrap();
+    assert!(said.contains("“photo.heic”") && said.contains("PNG or JPEG") && said.contains("Preview"), "{said}");
+    s.answer("OK");
+    // The same from the toolbar.
+    s.choose_files(vec![file("photo.heic", b"\0\0\0\x24ftypheic\0\0\0\0mif1")]);
+    s.click(tool("image"));
+    assert_eq!(s.question().unwrap(), said);
+}
+
 #[test]
 fn transparent_png() {
     let mut s = Screen::new(&[page("0 0 1 rg 0 0 400 300 re f")]);

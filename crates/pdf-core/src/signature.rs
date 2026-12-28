@@ -14,7 +14,7 @@ const FAINTEST: f32 = 0.12;
 /// Takes a signature off its paper. This gives a PNG file with nothing but the ink, cut to its size. Pictures that
 /// don't look like ink on paper stay as they are.
 pub fn off_paper(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
-    guarded(|| take_off(file)).ok().flatten().ok_or(NotAPicture)
+    guarded(|| take_off(file)).ok().flatten().ok_or_else(|| NotAPicture::because_of(file))
 }
 
 fn take_off(file: &[u8]) -> Option<Vec<u8>> {

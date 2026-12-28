@@ -196,7 +196,10 @@ fn a_failed_save_says_so_and_keeps_the_changes() {
 }
 
 fn locked(owner: &str, user: &str, permissions: Permissions) -> Vec<u8> {
-    let (mut doc, _) = PdfBuilder::new().page(300., 200., "").finish();
+    lock(PdfBuilder::new().page(300., 200., "").finish().0, owner, user, permissions)
+}
+
+fn lock(mut doc: lopdf::Document, owner: &str, user: &str, permissions: Permissions) -> Vec<u8> {
     let version = EncryptionVersion::V2 {
         document: &doc,
         owner_password: owner,
@@ -266,6 +269,28 @@ fn a_signed_file_comes_with_a_warning() {
     assert_eq!(s.question().unwrap(), "This PDF has a digital signature.\nSaving changes will break it.");
     s.answer("OK");
     assert_eq!(s.order(), "contract1");
+    // Once is enough, but another file is another one.
+    let contract = s.project(|p, _| p.document().pages[0].source.path.clone().unwrap());
+    let list = s.thumbnail(0).center();
+    s.drop_files(std::slice::from_ref(&contract), list);
+    assert_eq!((s.question(), s.order().as_str()), (None, "contract1 contract1"));
+    let copy = contract.with_file_name("copy.pdf");
+    std::fs::copy(&contract, &copy).unwrap();
+    s.drop_files(&[contract, copy], list);
+    assert_eq!(s.question().unwrap(), "“copy.pdf” has a digital signature.\nSaving changes will break it.");
+}
+
+/// These are two things to know about a file, and each is said.
+#[test]
+fn a_locked_and_signed_file_says_both() {
+    let (mut doc, _) = PdfBuilder::new().page(300., 200., "").finish();
+    let value = doc.add_object(dictionary! { "Type" => "Sig" });
+    let field = doc.add_object(dictionary! { "FT" => "Sig", "V" => value });
+    doc.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![field.into()] });
+    let mut s = Screen::new(&[file("both.pdf", &lock(doc, "boss", "", Permissions::empty()))]);
+    assert!(s.question().unwrap().starts_with("The author marked"));
+    s.answer("Continue");
+    assert!(s.question().unwrap().contains("digital signature"));
 }
 
 #[test]

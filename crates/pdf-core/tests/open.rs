@@ -337,6 +337,32 @@ fn rejects_other_files() {
     }
 }
 
+/// The first bytes of files that Preview wrote.
+#[test]
+fn pictures_are_not_damaged_pdfs() {
+    let open = |bytes: &[u8]| Source::from_bytes("a", bytes.to_vec(), None).err();
+    for ours in [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], b"\xff\xd8\xff\xe0\0\x10JFIF\0"] {
+        assert_eq!(open(ours), Some(OpenError::Picture), "{ours:?}");
+    }
+    let others = [
+        &b"\0\0\0\x24ftypheic\0\0\0\0mif1MiPrmiafMiHB"[..],
+        b"\0\0\0\x20ftypavif\0\0\0\0MiPravifmiafmif1",
+        b"II*\0\x08\0\0\0\x0a\0",
+        b"MM\0*\0\0\0\x08\0\x0a",
+        b"GIF87a@\x000\0",
+        b"GIF89a@\x000\0",
+        b"RIFFN\0\0\0WEBPVP8 ",
+        b"BM6$\0\0\0\0\0\x006\0\0\0",
+    ];
+    for other in others {
+        assert_eq!(open(other), Some(OpenError::OtherPicture), "{other:?}");
+    }
+    // Films and sounds begin alike, and so do letters.
+    for no_picture in [&b"\0\0\0\x18ftypmp42\0\0\0\0"[..], b"RIFFN\0\0\0WAVEfmt ", b"BMW, Munich 1972", b"BM"] {
+        assert!(matches!(open(no_picture), Some(OpenError::Unreadable(_))), "{no_picture:?}");
+    }
+}
+
 #[test]
 fn decrypted_bytes_open_without_password() {
     let file = locked("owner", "user", Permissions::all());
