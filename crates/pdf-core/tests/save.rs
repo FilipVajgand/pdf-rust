@@ -718,6 +718,31 @@ fn a_failed_save_leaves_the_old_file_alone() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
 
+/// It says what's wrong and what to do, instead of "Operation not permitted (os error 1)".
+#[test]
+fn a_failed_save_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("why");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, "the old file").unwrap();
+    let why = |path: &std::path::Path| save(&join(&[&simple("New", 1)]), path).unwrap_err().to_string();
+    assert_eq!(why(&dir.join("gone").join("a.pdf")), "The folder isn't there any more. Save it somewhere else.");
+    // The Finder can lock files and folders.
+    for (locked, name) in [(&path, "a.pdf"), (&dir, "why")] {
+        let set =
+            |flag| assert!(std::process::Command::new("chflags").arg(flag).arg(locked).status().unwrap().success());
+        set("uchg");
+        let said = why(&path);
+        set("nouchg");
+        let to_do = "Unlock it in the Finder with File > Get Info, or save it somewhere else.";
+        assert_eq!(said, format!("“{name}” is locked. {to_do}"));
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let said = why(&path);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(said, "You don't have permission to write there. Save it somewhere else.");
+}
+
 #[test]
 fn a_link_to_a_file_stays_one() {
     let dir = folder("link");

@@ -337,6 +337,21 @@ fn rejects_other_files() {
     }
 }
 
+#[test]
+fn a_file_that_can_not_be_read_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("pdf-rust-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let why = |path: &std::path::Path| Source::open(path, None).err().unwrap().to_string();
+    assert_eq!(why(&dir), "This is a folder. Add the files that are in it instead.");
+    let path = dir.join("a.pdf");
+    assert_eq!(why(&path), "The file isn't there any more.");
+    std::fs::write(&path, simple("A", 1)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+    assert_eq!(why(&path), "You don't have permission to read it.");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The first bytes of files that Preview wrote.
 #[test]
 fn pictures_are_not_damaged_pdfs() {

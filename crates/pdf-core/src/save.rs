@@ -14,7 +14,7 @@ use crate::{
     shrink::shrink,
 };
 use copy::{Copier, Scope};
-pub use file::{Found, Stamp, write_file};
+pub use file::{Found, Stamp, read_file, write_file};
 use lopdf::{
     Dictionary, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat, dictionary,
     encryption::crypt_filters::{Aes256CryptFilter, CryptFilter},
@@ -31,7 +31,7 @@ use std::{
 pub enum SaveError {
     /// There are no pages.
     Empty,
-    /// The file couldn't be written.
+    /// The file couldn't be written, and why.
     Write(String),
     /// The format doesn't allow this password.
     Password,
@@ -42,7 +42,7 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("There are no pages to save."),
-            Self::Write(why) => write!(f, "The file couldn't be saved ({why})."),
+            Self::Write(why) => f.write_str(why),
             Self::Password => {
                 f.write_str("PDF files can't have this password. It's too long, or it has a rare character.")
             }
@@ -52,12 +52,6 @@ impl fmt::Display for SaveError {
 }
 
 impl std::error::Error for SaveError {}
-
-impl From<std::io::Error> for SaveError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Write(e.to_string())
-    }
-}
 
 /// What a file should be like.
 #[derive(Clone, Default, PartialEq, Eq)]

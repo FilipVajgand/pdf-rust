@@ -12,7 +12,7 @@ use gpui::*;
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, button::*, notification::Notification,
 };
-use pdf_core::{Item, OpenError, PageId, Picture, Source, kurbo::Point};
+use pdf_core::{Item, OpenError, PageId, Picture, Source, kurbo::Point, read_file};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 /// Where the document's name starts. The window's own buttons end at 79.
@@ -484,7 +484,7 @@ async fn put_pictures(
     cx: &mut AsyncWindowContext,
 ) {
     let read = |path: PathBuf| {
-        let file = std::fs::read(path).map_err(|e| e.to_string())?;
+        let file = read_file(&path)?;
         Picture::read(&file).map(Arc::new).map_err(|e| e.to_string())
     };
     let reading: Vec<_> =

@@ -190,7 +190,8 @@ fn a_failed_save_says_so_and_keeps_the_changes() {
     let at = s.thumbnail(0).center();
     s.click(at);
     s.keys("backspace cmd-s");
-    assert!(s.question().unwrap().starts_with("“x.pdf” couldn't be saved."));
+    let text = "“x.pdf” couldn't be saved.\nThe folder isn't there any more. Save it somewhere else.";
+    assert_eq!(s.question().unwrap(), text);
     s.answer("OK");
     assert!(!s.project(|p, _| p.is_saved()));
 }
@@ -295,8 +296,15 @@ fn a_locked_and_signed_file_says_both() {
 
 #[test]
 fn a_file_that_is_not_a_pdf_is_named() {
-    let mut s = Screen::new(&[file("notes.txt", b"hello")]);
+    let notes = file("notes.txt", b"hello");
+    let mut s = Screen::new(std::slice::from_ref(&notes));
     assert!(s.question().unwrap().starts_with("“notes.txt” couldn't be opened."));
+    s.answer("OK");
+    let folder = notes.with_file_name("Tickets");
+    let _ = std::fs::create_dir(&folder);
+    s.drop_files(&[folder], point(px(600.), px(400.)));
+    let text = "“Tickets” couldn't be opened.\nThis is a folder. Add the files that are in it instead.";
+    assert_eq!(s.question().unwrap(), text);
 }
 
 #[test]

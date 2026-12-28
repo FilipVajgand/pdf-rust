@@ -15,7 +15,7 @@ use gpui_component::{
 use pdf_core::{
     Picture,
     kurbo::{self, Affine},
-    off_paper, smooth,
+    off_paper, read_file, smooth,
 };
 use std::{cell::Cell, path::Path, sync::Arc};
 
@@ -284,7 +284,7 @@ impl Workspace {
 
 /// A signature without its paper, as a file and ready to be used.
 fn read(path: &Path) -> Result<(Vec<u8>, Arc<Picture>), String> {
-    let file = std::fs::read(path).map_err(|e| e.to_string())?;
+    let file = read_file(path)?;
     let ink = off_paper(&file).map_err(|e| e.to_string())?;
     let picture = Picture::read(&ink).map_err(|e| e.to_string())?;
     Ok((ink, Arc::new(picture)))

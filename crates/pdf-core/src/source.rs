@@ -3,7 +3,7 @@
 mod looks;
 mod repair;
 
-use crate::{NotAPicture, PageBox, PageText, Picture, Stamp};
+use crate::{NotAPicture, PageBox, PageText, Picture, Stamp, read_file};
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Permissions};
 use repair::Missing;
@@ -51,6 +51,8 @@ pub enum OpenError {
     Picture,
     /// It's a picture, but not one of those.
     OtherPicture,
+    /// The file itself couldn't be read, and why.
+    NoFile(String),
     Unreadable(String),
 }
 
@@ -61,6 +63,7 @@ impl fmt::Display for OpenError {
             Self::WrongPassword => f.write_str("That password didn't open the PDF."),
             Self::Picture => f.write_str("This is a picture. To put it in a PDF, open the PDF and drop it on a page."),
             Self::OtherPicture => NotAPicture::OtherKind.fmt(f),
+            Self::NoFile(why) => f.write_str(why),
             Self::Unreadable(why) => write!(f, "This file can't be read as a PDF ({why})."),
         }
     }
@@ -86,11 +89,11 @@ impl From<std::io::Error> for OpenError {
 impl Source {
     pub fn open(path: &Path, password: Option<&str>) -> Result<Arc<Self>, OpenError> {
         // If something changes it while it's read, it counts as changed.
-        let stamp = Stamp::of(path)?;
-        let bytes = std::fs::read(path)?;
+        let stamp = Stamp::of(path);
+        let bytes = read_file(path).map_err(OpenError::NoFile)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut source = Self::read(&name, bytes, password)?;
-        (source.path, source.stamp) = (Some(path.to_owned()), Some(stamp));
+        (source.path, source.stamp) = (Some(path.to_owned()), stamp);
         Ok(Arc::new(source))
     }
 
